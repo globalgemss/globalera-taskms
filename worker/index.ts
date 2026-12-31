@@ -1,4 +1,4 @@
-// Global Era TaskMS — Cloudflare Worker API & Auth Backend (D1 + R2)
+// Global Era TaskMS — Hardened Cloudflare Worker API & Auth Backend (D1 + R2)
 // Tables use isolated `taskms_*` prefix inside shared D1 (`tsm-demo-db`).
 
 export interface Env {
@@ -7,6 +7,7 @@ export interface Env {
   ASSETS: Fetcher
   JWT_SECRET?: string
   ACCESS_LINK_SECRET?: string
+  TURNSTILE_SECRET_KEY?: string
 }
 
 type Role = 'admin' | 'manager' | 'staff'
@@ -31,11 +32,28 @@ type Profile = {
   updated_at: string
 }
 
-const CORS: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization,content-type',
-  'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-}
+const ALLOWED_ORIGINS = new Set([
+  'https://globalera-taskms.globaleramultiservice.workers.dev',
+  'http://localhost:5179',
+  'http://127.0.0.1:5179',
+  'http://localhost:8787',
+])
+
+const SESSION_COOKIE = 'taskms_session'
+const SESSION_MAX_AGE = 60 * 60 * 24 * 7
+
+const ALLOWED_UPLOAD_TYPES = new Set([
+  'application/pdf',
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'text/plain',
+  'text/csv',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.ms-excel',
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+])
 
 const TRANSITIONS: Record<string, string[]> = {
   New: ['Assigned', 'Cancelled'],
@@ -84,20 +102,48 @@ const TABLE_MAP: Record<string, string> = {
 
 const ALLOWED_BOOL_COLS = new Set(['is_active', 'is_done', 'is_pinned', 'active'])
 
-function json(data: unknown, status = 200): Response {
+function buildSecurityHeaders(req?: Request): Record<string, string> {
+  const headers: Record<string, string> = {
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'Cache-Control': 'no-store',
+    'Access-Control-Allow-Headers': 'authorization,content-type',
+    'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
+    'Access-Control-Allow-Credentials': 'true',
+  }
+  const origin = req?.headers.get('Origin') || ''
+  if (origin && ALLOWED_ORIGINS.has(origin)) {
+    headers['Access-Control-Allow-Origin'] = origin
+    headers['Vary'] = 'Origin'
+  }
+  return headers
+}
+
+function json(data: unknown, status = 200, req?: Request, extraHeaders?: Record<string, string>): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { ...CORS, 'Content-Type': 'application/json' },
+    headers: { ...buildSecurityHeaders(req), 'Content-Type': 'application/json', ...(extraHeaders || {}) },
   })
 }
-function err(message: string, status = 400): Response {
-  return json({ error: message }, status)
+function err(message: string, status = 400, req?: Request): Response {
+  return json({ error: message }, status, req)
 }
 function nowIso(): string {
   return new Date().toISOString()
 }
 function safeText(v: unknown, max = 500): string {
   return String(v ?? '').trim().slice(0, max)
+}
+function isSafeUrl(raw: string): boolean {
+  if (!raw) return false
+  if (raw.startsWith('/api/files/')) return true
+  try {
+    const u = new URL(raw)
+    return u.protocol === 'https:'
+  } catch {
+    return false
+  }
 }
 function toHex(arr: Uint8Array): string {
   return Array.from(arr).map((x) => x.toString(16).padStart(2, '0')).join('')
@@ -138,6 +184,33 @@ async function pbkdf2Hash(secret: string, salt: string): Promise<string> {
 }
 const isPin = (v: unknown): v is string => typeof v === 'string' && /^\d{4}$/.test(v)
 const isValidIdent = (s: string) => /^[a-z_][a-z0-9_]*$/.test(s)
+const uniqueIds = (arr: unknown[]): string[] => [...new Set(arr.map((v) => String(v || '')).filter(Boolean))]
+
+function getClientIp(req: Request): string {
+  return req.headers.get('CF-Connecting-IP') || req.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() || 'unknown'
+}
+function parseCookies(req: Request): Record<string, string> {
+  const raw = req.headers.get('Cookie') || ''
+  const out: Record<string, string> = {}
+  for (const part of raw.split(';')) {
+    const idx = part.indexOf('=')
+    if (idx === -1) continue
+    out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim())
+  }
+  return out
+}
+function buildSessionCookie(req: Request, token: string, maxAge = SESSION_MAX_AGE): string {
+  const url = new URL(req.url)
+  const isLocal = url.hostname === 'localhost' || url.hostname === '127.0.0.1'
+  return `${SESSION_COOKIE}=${encodeURIComponent(token)}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${maxAge}${isLocal ? '' : '; Secure'}`
+}
+function checkOriginCsrf(req: Request): boolean {
+  if (req.method === 'GET' || req.method === 'OPTIONS' || req.method === 'HEAD') return true
+  const origin = req.headers.get('Origin')
+  if (!origin) return true // non-browser CLI/curl or same-origin navigation without Origin
+  const url = new URL(req.url)
+  return origin === url.origin || ALLOWED_ORIGINS.has(origin)
+}
 
 function getJwtSecret(env: Env): string {
   if (env.JWT_SECRET && env.JWT_SECRET.length >= 16) return env.JWT_SECRET
@@ -154,13 +227,11 @@ async function hmacHex(secret: string, message: string): Promise<string> {
 }
 async function signJwt(env: Env, userId: string, role: string, email: string): Promise<{ token: string; expires_at: number }> {
   const iat = Math.floor(Date.now() / 1000)
-  const exp = iat + 60 * 60 * 24 * 7
+  const exp = iat + SESSION_MAX_AGE
   const header = b64urlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))
   const payload = b64urlEncode(JSON.stringify({ sub: userId, role, email, iat, exp }))
-  const sig = b64urlEncode(new Uint8Array(await (async () => {
-    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(getJwtSecret(env)), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
-    return crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${header}.${payload}`))
-  })()))
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(getJwtSecret(env)), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign'])
+  const sig = b64urlEncode(new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(`${header}.${payload}`))))
   return { token: `${header}.${payload}.${sig}`, expires_at: exp }
 }
 async function verifyJwt(env: Env, token: string): Promise<{ sub: string; iat: number; exp: number }> {
@@ -192,10 +263,56 @@ function normalizeRow(row: Record<string, unknown>): Record<string, unknown> {
   return out
 }
 
+// D1-backed Rate Limiting & Lockout helper
+async function checkRateLimit(env: Env, key: string, maxAttempts: number, windowSeconds: number): Promise<boolean> {
+  const nowSec = Math.floor(Date.now() / 1000)
+  const row = await env.DB.prepare('SELECT failures, locked_until, window_start FROM taskms_auth_attempts WHERE key = ?')
+    .bind(key).first<{ failures: number; locked_until: string | null; window_start: number }>()
+  if (row?.locked_until && new Date(row.locked_until).getTime() > Date.now()) return false
+  if (row && nowSec - row.window_start < windowSeconds && row.failures >= maxAttempts) return false
+  return true
+}
+async function recordAttempt(env: Env, key: string, maxAttempts: number, windowSeconds: number, lockMinutes = 15): Promise<number> {
+  const nowSec = Math.floor(Date.now() / 1000)
+  const ts = nowIso()
+  const row = await env.DB.prepare('SELECT failures, window_start FROM taskms_auth_attempts WHERE key = ?')
+    .bind(key).first<{ failures: number; window_start: number }>()
+  const resetWindow = !row || nowSec - row.window_start >= windowSeconds
+  const failures = resetWindow ? 1 : row.failures + 1
+  const windowStart = resetWindow ? nowSec : row.window_start
+  const lockedUntil = failures >= maxAttempts ? new Date(Date.now() + lockMinutes * 60 * 1000).toISOString() : null
+  await env.DB.prepare(
+    `INSERT INTO taskms_auth_attempts (key, failures, locked_until, window_start, updated_at) VALUES (?,?,?,?,?)
+     ON CONFLICT(key) DO UPDATE SET failures=excluded.failures, locked_until=excluded.locked_until, window_start=excluded.window_start, updated_at=excluded.updated_at`
+  ).bind(key, failures, lockedUntil, windowStart, ts).run()
+  return failures
+}
+async function clearAttempt(env: Env, key: string): Promise<void> {
+  await env.DB.prepare('DELETE FROM taskms_auth_attempts WHERE key = ?').bind(key).run()
+}
+
+// Optional Cloudflare Turnstile verification (active when TURNSTILE_SECRET_KEY is configured)
+async function verifyTurnstileIfConfigured(env: Env, req: Request, token?: string): Promise<boolean> {
+  if (!env.TURNSTILE_SECRET_KEY) return true
+  if (!token) return false
+  const form = new FormData()
+  form.append('secret', env.TURNSTILE_SECRET_KEY)
+  form.append('response', token)
+  form.append('remoteip', getClientIp(req))
+  const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', { method: 'POST', body: form })
+  const data = (await res.json().catch(() => ({}))) as { success?: boolean }
+  return data.success === true
+}
+
 async function getActor(req: Request, env: Env): Promise<{ profile: Profile; userId: string }> {
   const auth = req.headers.get('Authorization') || ''
-  if (!auth.startsWith('Bearer ')) throw new Error('Unauthorized')
-  const claims = await verifyJwt(env, auth.slice(7))
+  let token = auth.startsWith('Bearer ') ? auth.slice(7).trim() : ''
+  if (!token) {
+    const cookies = parseCookies(req)
+    token = cookies[SESSION_COOKIE] || ''
+  }
+  if (!token) throw new Error('Unauthorized')
+  const claims = await verifyJwt(env, token)
   const row = await env.DB.prepare('SELECT * FROM taskms_profiles WHERE id = ?').bind(claims.sub).first<Profile>()
   if (!row || row.status !== 'Active') throw new Error('Account inactive or unauthorized')
   if (claims.iat <= Number(row.token_valid_after || 0)) throw new Error('Session revoked. Please sign in again')
@@ -224,13 +341,15 @@ async function addUserTimeline(env: Env, userId: string, actorId: string, entryT
   ).bind(crypto.randomUUID(), userId, actorId, entryType, description, visibility, nowIso()).run()
 }
 async function notifyUsers(env: Env, userIds: string[], title: string, body: string, taskId?: string) {
-  const unique = [...new Set(userIds)].filter(Boolean)
+  const unique = uniqueIds(userIds)
+  if (!unique.length) return
   const ts = nowIso()
-  for (const uid of unique) {
-    await env.DB.prepare(
-      'INSERT INTO taskms_notifications (id, user_id, title, body, kind, task_id, created_at) VALUES (?,?,?,?,?,?,?)'
-    ).bind(crypto.randomUUID(), uid, title, body, 'task', taskId || null, ts).run()
-  }
+  await env.DB.batch(
+    unique.map((uid) =>
+      env.DB.prepare('INSERT INTO taskms_notifications (id, user_id, title, body, kind, task_id, created_at) VALUES (?,?,?,?,?,?,?)')
+        .bind(crypto.randomUUID(), uid, title, body, 'task', taskId || null, ts)
+    )
+  )
 }
 
 async function getMemberRole(env: Env, userId: string, unitId: string): Promise<string | null> {
@@ -240,7 +359,7 @@ async function getMemberRole(env: Env, userId: string, unitId: string): Promise<
   return m?.role ?? null
 }
 async function getAccessibleUnitIds(env: Env, profile: Profile): Promise<string[] | null> {
-  if (profile.role === 'admin') return null // all units
+  if (profile.role === 'admin') return null
   const rows = await env.DB.prepare(
     "SELECT unit_id FROM taskms_unit_memberships WHERE user_id = ? AND status = 'Active'"
   ).bind(profile.id).all<{ unit_id: string }>()
@@ -330,38 +449,60 @@ async function runTimerTransition(env: Env, taskId: string, userId: string, acto
 
 async function handleAuth(req: Request, env: Env, sub: string): Promise<Response> {
   if (sub === 'login' && req.method === 'POST') {
-    const body = (await req.json()) as { email?: string; password?: string }
+    const body = (await req.json()) as { email?: string; password?: string; turnstile_token?: string }
     const email = safeText(body.email, 254).toLowerCase()
     const password = String(body.password || '')
-    if (!email || !password) return err('Email and password are required', 400)
+    if (!email || !password) return err('Email and password are required', 400, req)
+    if (!(await verifyTurnstileIfConfigured(env, req, body.turnstile_token))) {
+      return err('Bot verification failed. Please refresh and try again.', 403, req)
+    }
+    const ipKey = `login_ip:${getClientIp(req)}`
+    const emailKey = `login_email:${email}`
+    if (!(await checkRateLimit(env, ipKey, 15, 900)) || !(await checkRateLimit(env, emailKey, 5, 900))) {
+      return err('Too many login attempts. Please try again after 15 minutes.', 429, req)
+    }
     const user = await env.DB.prepare('SELECT * FROM taskms_profiles WHERE lower(email) = ?').bind(email).first<Profile>()
-    if (!user || !user.password_hash || !user.password_salt) return err('Invalid login credentials', 401)
-    if (user.status !== 'Active') return err('Account is inactive', 403)
+    if (!user || !user.password_hash || !user.password_salt) {
+      await recordAttempt(env, ipKey, 15, 900)
+      await recordAttempt(env, emailKey, 5, 900)
+      return err('Invalid login credentials', 401, req)
+    }
+    if (user.status !== 'Active') return err('Account is inactive', 403, req)
     const computed = await pbkdf2Hash(password, user.password_salt)
-    if (!timingSafeEq(computed, user.password_hash)) return err('Invalid login credentials', 401)
+    if (!timingSafeEq(computed, user.password_hash)) {
+      await recordAttempt(env, ipKey, 15, 900)
+      const count = await recordAttempt(env, emailKey, 5, 900)
+      return err(count >= 5 ? 'Too many failed attempts. Account locked for 15 minutes.' : 'Invalid login credentials', count >= 5 ? 429 : 401, req)
+    }
+    await Promise.all([clearAttempt(env, emailKey), clearAttempt(env, ipKey)])
     const { token, expires_at } = await signJwt(env, user.id, user.role, user.email)
     const clean = sanitizeProfile(user)
-    return json({ session: { access_token: token, token_type: 'bearer', expires_at, user: { id: user.id, email: user.email, role: user.role } }, profile: clean })
+    return json(
+      { session: { access_token: token, token_type: 'bearer', expires_at, user: { id: user.id, email: user.email, role: user.role } }, profile: clean },
+      200,
+      req,
+      { 'Set-Cookie': buildSessionCookie(req, token) },
+    )
   }
   if (sub === 'me' && req.method === 'GET') {
     const { profile } = await getActor(req, env)
     const dept = profile.department_id
       ? await env.DB.prepare('SELECT name FROM taskms_departments WHERE id = ?').bind(profile.department_id).first<{ name: string }>()
       : null
-    return json({ user: { id: profile.id, email: profile.email, role: profile.role }, profile: { ...sanitizeProfile(profile), departments: dept || null } })
+    return json({ user: { id: profile.id, email: profile.email, role: profile.role }, profile: { ...sanitizeProfile(profile), departments: dept || null } }, 200, req)
   }
   if (sub === 'logout' && req.method === 'POST') {
-    return json({ success: true })
+    return json({ success: true }, 200, req, { 'Set-Cookie': buildSessionCookie(req, '', 0) })
   }
   if (sub === 'change-password' && req.method === 'POST') {
     const { profile } = await getActor(req, env)
     const body = (await req.json()) as { current_password?: string; new_password?: string }
     const current = String(body.current_password || '')
     const next = String(body.new_password || '')
-    if (next.length < 8) return err('New password must be at least 8 characters', 400)
+    if (next.length < 10) return err('New password must be at least 10 characters', 400, req)
     if (profile.password_hash && profile.password_salt) {
       const check = await pbkdf2Hash(current, profile.password_salt)
-      if (!timingSafeEq(check, profile.password_hash)) return err('Current password is incorrect', 401)
+      if (!timingSafeEq(check, profile.password_hash)) return err('Current password is incorrect', 401, req)
     }
     const salt = randHex(18)
     const hash = await pbkdf2Hash(next, salt)
@@ -369,47 +510,74 @@ async function handleAuth(req: Request, env: Env, sub: string): Promise<Response
     await env.DB.prepare('UPDATE taskms_profiles SET password_hash=?, password_salt=?, token_valid_after=?, updated_at=? WHERE id=?')
       .bind(hash, salt, cutoff, nowIso(), profile.id).run()
     const { token, expires_at } = await signJwt(env, profile.id, profile.role, profile.email)
-    return json({ success: true, session: { access_token: token, token_type: 'bearer', expires_at, user: { id: profile.id, email: profile.email, role: profile.role } } })
+    return json(
+      { success: true, session: { access_token: token, token_type: 'bearer', expires_at, user: { id: profile.id, email: profile.email, role: profile.role } } },
+      200,
+      req,
+      { 'Set-Cookie': buildSessionCookie(req, token) },
+    )
   }
-  return err('Not found', 404)
+  return err('Not found', 404, req)
 }
 
 async function handleStaffAuth(req: Request, env: Env): Promise<Response> {
-  if (req.method !== 'POST') return err('Method not allowed', 405)
-  const body = (await req.json()) as { action?: string; token?: string; pin?: string }
+  if (req.method !== 'POST') return err('Method not allowed', 405, req)
+  const body = (await req.json()) as { action?: string; token?: string; pin?: string; turnstile_token?: string }
   const action = String(body.action || '')
   const token = String(body.token || '')
-  if (!/^[a-f0-9]{64}$/.test(token)) return err('Invalid access link', 401)
+  if (!/^[a-f0-9]{64}$/.test(token)) return err('Invalid access link', 401, req)
   const tokenHash = await sha256(token)
   const link = await env.DB.prepare('SELECT * FROM taskms_user_access_links WHERE token_hash = ? AND is_active = 1')
     .bind(tokenHash).first<Record<string, unknown>>()
-  if (!link) return err('Invalid or revoked access link', 401)
+  if (!link) return err('Invalid or revoked access link', 401, req)
   const user = await env.DB.prepare('SELECT * FROM taskms_profiles WHERE id = ?').bind(String(link.user_id)).first<Profile>()
-  if (!user || user.status !== 'Active' || user.role !== 'staff') return err('User account unavailable', 403)
+  if (!user || user.status !== 'Active' || user.role !== 'staff') return err('User account unavailable', 403, req)
   if (action === 'identify') {
-    return json({ user: { full_name: user.full_name, user_code: user.user_code, designation: user.designation } })
+    return json({ user: { full_name: user.full_name, user_code: user.user_code, designation: user.designation } }, 200, req)
   }
-  if (action !== 'login') return err('Unsupported login action', 400)
+  if (action !== 'login') return err('Unsupported login action', 400, req)
+  if (!(await verifyTurnstileIfConfigured(env, req, body.turnstile_token))) {
+    return err('Bot verification failed. Please refresh and try again.', 403, req)
+  }
   if (link.locked_until && new Date(String(link.locked_until)).getTime() > Date.now()) {
-    return err('Too many attempts. Try again after 15 minutes.', 429)
+    return err('Too many attempts. Try again after 15 minutes.', 429, req)
   }
-  if (!isPin(body.pin)) return err('Enter a valid 4-digit PIN', 400)
+  if (!isPin(body.pin)) return err('Enter a valid 4-digit PIN', 400, req)
   const supplied = await pbkdf2Hash(body.pin, String(link.pin_salt))
   if (!timingSafeEq(supplied, String(link.pin_hash))) {
     const failures = Number(link.failures || 0) + 1
     const lockUntil = failures >= 5 ? new Date(Date.now() + 15 * 60 * 1000).toISOString() : null
     await env.DB.prepare('UPDATE taskms_user_access_links SET failures=?, locked_until=?, updated_at=? WHERE id=?')
       .bind(failures, lockUntil, nowIso(), String(link.id)).run()
-    return err(failures >= 5 ? 'Too many attempts. Login locked for 15 minutes.' : 'Incorrect PIN', failures >= 5 ? 429 : 401)
+    return err(failures >= 5 ? 'Too many attempts. Login locked for 15 minutes.' : 'Incorrect PIN', failures >= 5 ? 429 : 401, req)
   }
   await env.DB.prepare('UPDATE taskms_user_access_links SET failures=0, locked_until=NULL, last_used_at=?, updated_at=? WHERE id=?')
     .bind(nowIso(), nowIso(), String(link.id)).run()
   const { token: jwt, expires_at } = await signJwt(env, user.id, user.role, user.email)
-  return json({ session: { access_token: jwt, token_type: 'bearer', expires_at, user: { id: user.id, email: user.email, role: user.role } }, profile: sanitizeProfile(user) })
+  return json(
+    { session: { access_token: jwt, token_type: 'bearer', expires_at, user: { id: user.id, email: user.email, role: user.role } }, profile: sanitizeProfile(user) },
+    200,
+    req,
+    { 'Set-Cookie': buildSessionCookie(req, jwt) },
+  )
+}
+
+// Scoped relation lookup helper (eliminates full-table hydration N+1 style overfetching)
+async function selectByIds(env: Env, table: string, col: string, ids: string[], cols = '*'): Promise<Record<string, unknown>[]> {
+  if (!ids.length) return []
+  const chunks: string[][] = []
+  for (let i = 0; i < ids.length; i += 80) chunks.push(ids.slice(i, i + 80))
+  const out: Record<string, unknown>[] = []
+  for (const ch of chunks) {
+    const marks = ch.map(() => '?').join(',')
+    const res = await env.DB.prepare(`SELECT ${cols} FROM ${table} WHERE ${col} IN (${marks})`).bind(...ch).all<Record<string, unknown>>()
+    out.push(...(res.results || []))
+  }
+  return out
 }
 
 async function handleQuery(req: Request, env: Env): Promise<Response> {
-  if (req.method !== 'POST') return err('Method not allowed', 405)
+  if (req.method !== 'POST') return err('Method not allowed', 405, req)
   const { profile } = await getActor(req, env)
   const body = (await req.json()) as {
     table: string
@@ -417,34 +585,87 @@ async function handleQuery(req: Request, env: Env): Promise<Response> {
     filters?: Array<{ op: string; col: string; val?: unknown }>
     order?: Array<{ col: string; ascending?: boolean }>
     limit?: number
+    offset?: number
+    includeCount?: boolean
   }
   const dbTable = TABLE_MAP[body.table]
-  if (!dbTable) return err(`Table not allowed: ${body.table}`, 403)
-  if (body.table === 'audit_logs' && profile.role !== 'admin') return json({ data: [] })
+  if (!dbTable) return err(`Table not allowed: ${body.table}`, 403, req)
+  if (body.table === 'audit_logs' && profile.role !== 'admin') return json({ data: [], total: 0 }, 200, req)
 
   const where: string[] = []
   const params: unknown[] = []
   const unitIds = await getAccessibleUnitIds(env, profile)
 
-  // Apply unit/user scoping
-  if (body.table === 'notifications') {
+  // Strict server-side Row Level / Unit Level Ownership scoping for ALL tables
+  if (unitIds !== null) {
+    const marks = unitIds.map(() => '?').join(',')
+    const needUnits = () => {
+      if (!unitIds.length) return false
+      return true
+    }
+    if (body.table === 'notifications') {
+      where.push('user_id = ?')
+      params.push(profile.id)
+    } else if (body.table === 'notice_reads') {
+      where.push('user_id = ?')
+      params.push(profile.id)
+    } else if (body.table === 'user_timeline') {
+      where.push("user_id = ? AND visibility = 'User'")
+      params.push(profile.id)
+    } else if (body.table === 'business_units') {
+      if (!needUnits()) return json({ data: [], total: 0 }, 200, req)
+      where.push(`id IN (${marks})`)
+      params.push(...unitIds)
+    } else if (
+      ['tasks', 'projects', 'notices', 'departments', 'recurring_rules', 'task_timers', 'work_plans', 'work_holidays', 'working_calendars', 'task_elapsed_clocks', 'staff_break_intervals', 'work_achievements'].includes(body.table)
+    ) {
+      if (!needUnits()) return json({ data: [], total: 0 }, 200, req)
+      where.push(`unit_id IN (${marks})`)
+      params.push(...unitIds)
+    } else if (body.table === 'unit_memberships') {
+      if (!needUnits()) return json({ data: [], total: 0 }, 200, req)
+      where.push(`unit_id IN (${marks})`)
+      params.push(...unitIds)
+    } else if (body.table === 'profiles') {
+      if (!needUnits()) {
+        where.push('id = ?')
+        params.push(profile.id)
+      } else {
+        where.push(`(id = ? OR id IN (SELECT user_id FROM taskms_unit_memberships WHERE unit_id IN (${marks}) AND status = 'Active'))`)
+        params.push(profile.id, ...unitIds)
+      }
+    } else if (body.table === 'project_milestones') {
+      if (!needUnits()) return json({ data: [], total: 0 }, 200, req)
+      where.push(`project_id IN (SELECT id FROM taskms_projects WHERE unit_id IN (${marks}))`)
+      params.push(...unitIds)
+    } else if (body.table === 'work_plan_items') {
+      if (!needUnits()) return json({ data: [], total: 0 }, 200, req)
+      where.push(`plan_id IN (SELECT id FROM taskms_work_plans WHERE unit_id IN (${marks}))`)
+      params.push(...unitIds)
+    } else if (
+      ['task_notes', 'task_timeline', 'task_checklist', 'task_evidence', 'task_reviews', 'task_assignees', 'task_timer_events', 'task_time_reviews', 'task_followups'].includes(body.table)
+    ) {
+      if (!needUnits()) return json({ data: [], total: 0 }, 200, req)
+      where.push(`task_id IN (SELECT id FROM taskms_tasks WHERE unit_id IN (${marks}))`)
+      params.push(...unitIds)
+      if (body.table === 'task_notes' && profile.role === 'staff') {
+        where.push("visibility = 'Team'")
+      } else if (body.table === 'task_notes' && profile.role === 'manager') {
+        where.push("visibility != 'Admin'")
+      }
+    } else if (body.table === 'task_note_edits') {
+      if (!needUnits()) return json({ data: [], total: 0 }, 200, req)
+      const visFilter = profile.role === 'staff' ? "AND visibility = 'Team'" : profile.role === 'manager' ? "AND visibility != 'Admin'" : ''
+      where.push(`note_id IN (SELECT id FROM taskms_task_notes WHERE task_id IN (SELECT id FROM taskms_tasks WHERE unit_id IN (${marks})) ${visFilter})`)
+      params.push(...unitIds)
+    }
+  } else if (body.table === 'notifications') {
     where.push('user_id = ?')
     params.push(profile.id)
-  } else if (body.table === 'business_units' && unitIds !== null) {
-    if (!unitIds.length) return json({ data: [] })
-    where.push(`id IN (${unitIds.map(() => '?').join(',')})`)
-    params.push(...unitIds)
-  } else if (
-    ['tasks', 'projects', 'notices', 'departments', 'recurring_rules', 'task_timers', 'work_plans', 'work_holidays', 'working_calendars', 'task_elapsed_clocks', 'staff_break_intervals', 'work_achievements'].includes(body.table) &&
-    unitIds !== null
-  ) {
-    if (!unitIds.length) return json({ data: [] })
-    where.push(`unit_id IN (${unitIds.map(() => '?').join(',')})`)
-    params.push(...unitIds)
   }
 
   for (const f of body.filters || []) {
-    if (!f.col || f.col.includes('.')) continue // relation filters handled after hydration
+    if (!f.col || f.col.includes('.')) continue
     if (!isValidIdent(f.col)) continue
     if (f.op === 'eq') {
       if (f.val === null) where.push(`${f.col} IS NULL`)
@@ -458,7 +679,7 @@ async function handleQuery(req: Request, env: Env): Promise<Response> {
     } else if (f.op === 'is' && f.val === null) {
       where.push(`${f.col} IS NULL`)
     } else if (f.op === 'in' && Array.isArray(f.val)) {
-      if (!f.val.length) return json({ data: [] })
+      if (!f.val.length) return json({ data: [], total: 0 }, 200, req)
       where.push(`${f.col} IN (${f.val.map(() => '?').join(',')})`)
       params.push(...f.val)
     } else if (f.op === 'gte') {
@@ -470,29 +691,45 @@ async function handleQuery(req: Request, env: Env): Promise<Response> {
     }
   }
 
+  const whereSql = where.length ? ` WHERE ${where.join(' AND ')}` : ''
   const orderSql = (body.order || [])
     .filter((o) => isValidIdent(o.col))
     .map((o) => `${o.col} ${o.ascending === false ? 'DESC' : 'ASC'}`)
     .join(', ')
   const lim = Math.min(Math.max(Number(body.limit) || 500, 1), 1000)
-  const sql = `SELECT * FROM ${dbTable}${where.length ? ` WHERE ${where.join(' AND ')}` : ''}${orderSql ? ` ORDER BY ${orderSql}` : ''} LIMIT ${lim}`
+  const off = Math.max(Math.trunc(Number(body.offset) || 0), 0)
+
+  const sql = `SELECT * FROM ${dbTable}${whereSql}${orderSql ? ` ORDER BY ${orderSql}` : ''} LIMIT ${lim} OFFSET ${off}`
   const res = await env.DB.prepare(sql).bind(...params).all<Record<string, unknown>>()
   let rows = (res.results || []).map(normalizeRow)
 
+  let total: number | undefined
+  if (body.includeCount) {
+    const cnt = await env.DB.prepare(`SELECT COUNT(*) as c FROM ${dbTable}${whereSql}`).bind(...params).first<{ c: number }>()
+    total = cnt?.c ?? rows.length
+  }
+
+  // Scoped ID-based relation hydration (NO full-table scans!)
   const sel = body.select || '*'
-  // Hydrate relations commonly requested by frontend
   if (body.table === 'profiles' && rows.length) {
+    const deptIds = uniqueIds(rows.map((r) => r.department_id))
+    const userIds = uniqueIds(rows.map((r) => r.id))
     const [depts, members] = await Promise.all([
-      sel.includes('departments') ? env.DB.prepare('SELECT id, name FROM taskms_departments').all<{ id: string; name: string }>() : Promise.resolve({ results: [] }),
-      sel.includes('unit_memberships') ? env.DB.prepare('SELECT unit_id, user_id, role, status FROM taskms_unit_memberships').all<Record<string, unknown>>() : Promise.resolve({ results: [] }),
+      sel.includes('departments') ? selectByIds(env, 'taskms_departments', 'id', deptIds, 'id, name') : Promise.resolve([]),
+      sel.includes('unit_memberships') ? selectByIds(env, 'taskms_unit_memberships', 'user_id', userIds, 'unit_id, user_id, role, status') : Promise.resolve([]),
     ])
-    const deptMap = new Map((depts.results || []).map((d) => [d.id, { name: d.name }]))
+    const deptMap = new Map(depts.map((d) => [String(d.id), { name: d.name }]))
+    const memMap = new Map<string, Record<string, unknown>[]>()
+    for (const m of members) {
+      const uid = String(m.user_id)
+      if (!memMap.has(uid)) memMap.set(uid, [])
+      memMap.get(uid)!.push(m)
+    }
     rows = rows.map((r) => ({
       ...r,
       ...(sel.includes('departments') ? { departments: r.department_id ? deptMap.get(String(r.department_id)) || null : null } : {}),
-      ...(sel.includes('unit_memberships') ? { unit_memberships: (members.results || []).filter((m) => m.user_id === r.id) } : {}),
+      ...(sel.includes('unit_memberships') ? { unit_memberships: memMap.get(String(r.id)) || [] } : {}),
     }))
-    // Apply nested unit_memberships filters if present
     const mFilters = (body.filters || []).filter((f) => f.col.startsWith('unit_memberships.'))
     if (mFilters.length) {
       rows = rows.filter((r) => {
@@ -501,72 +738,89 @@ async function handleQuery(req: Request, env: Env): Promise<Response> {
       })
     }
   } else if (body.table === 'tasks' && rows.length) {
-    const [projs, assn, profs] = await Promise.all([
-      sel.includes('projects') ? env.DB.prepare('SELECT id, name FROM taskms_projects').all<{ id: string; name: string }>() : Promise.resolve({ results: [] }),
-      sel.includes('task_assignees') ? env.DB.prepare('SELECT task_id, user_id, progress FROM taskms_task_assignees').all<Record<string, unknown>>() : Promise.resolve({ results: [] }),
-      sel.includes('profiles') ? env.DB.prepare('SELECT id, full_name FROM taskms_profiles').all<{ id: string; full_name: string }>() : Promise.resolve({ results: [] }),
+    const projIds = uniqueIds(rows.map((r) => r.project_id))
+    const taskIds = uniqueIds(rows.map((r) => r.id))
+    const [projs, assn] = await Promise.all([
+      sel.includes('projects') ? selectByIds(env, 'taskms_projects', 'id', projIds, 'id, name') : Promise.resolve([]),
+      sel.includes('task_assignees') ? selectByIds(env, 'taskms_task_assignees', 'task_id', taskIds, 'task_id, user_id, progress') : Promise.resolve([]),
     ])
-    const projMap = new Map((projs.results || []).map((p) => [p.id, { name: p.name }]))
-    const profMap = new Map((profs.results || []).map((p) => [p.id, { full_name: p.full_name }]))
+    const assigneeIds = sel.includes('profiles') ? uniqueIds(assn.map((a) => a.user_id)) : []
+    const profs = assigneeIds.length ? await selectByIds(env, 'taskms_profiles', 'id', assigneeIds, 'id, full_name') : []
+    const projMap = new Map(projs.map((p) => [String(p.id), { name: p.name }]))
+    const profMap = new Map(profs.map((p) => [String(p.id), { full_name: p.full_name }]))
+    const assnMap = new Map<string, Record<string, unknown>[]>()
+    for (const a of assn) {
+      const tid = String(a.task_id)
+      if (!assnMap.has(tid)) assnMap.set(tid, [])
+      assnMap.get(tid)!.push({ user_id: a.user_id, progress: a.progress, profiles: profMap.get(String(a.user_id)) || null })
+    }
     rows = rows.map((r) => ({
       ...r,
       ...(sel.includes('projects') ? { projects: r.project_id ? projMap.get(String(r.project_id)) || null : null } : {}),
-      ...(sel.includes('task_assignees') ? {
-        task_assignees: (assn.results || [])
-          .filter((a) => a.task_id === r.id)
-          .map((a) => ({ user_id: a.user_id, progress: a.progress, profiles: profMap.get(String(a.user_id)) || null })),
-      } : {}),
+      ...(sel.includes('task_assignees') ? { task_assignees: assnMap.get(String(r.id)) || [] } : {}),
     }))
   } else if (body.table === 'notices' && rows.length && sel.includes('notice_reads')) {
-    const reads = await env.DB.prepare('SELECT notice_id, user_id FROM taskms_notice_reads').all<{ notice_id: string; user_id: string }>()
-    rows = rows.map((r) => ({
-      ...r,
-      notice_reads: (reads.results || []).filter((nr) => nr.notice_id === r.id).map((nr) => ({ user_id: nr.user_id })),
-    }))
+    const noticeIds = uniqueIds(rows.map((r) => r.id))
+    const reads = await selectByIds(env, 'taskms_notice_reads', 'notice_id', noticeIds, 'notice_id, user_id')
+    const rMap = new Map<string, { user_id: unknown }[]>()
+    for (const nr of reads) {
+      const nid = String(nr.notice_id)
+      if (!rMap.has(nid)) rMap.set(nid, [])
+      rMap.get(nid)!.push({ user_id: nr.user_id })
+    }
+    rows = rows.map((r) => ({ ...r, notice_reads: rMap.get(String(r.id)) || [] }))
   } else if (body.table === 'task_followups' && rows.length && sel.includes('tasks')) {
-    const tasks = await env.DB.prepare('SELECT id, task_no, title, unit_id FROM taskms_tasks').all<Record<string, unknown>>()
-    const tMap = new Map((tasks.results || []).map((t) => [String(t.id), t]))
+    const taskIds = uniqueIds(rows.map((r) => r.task_id))
+    const tasks = await selectByIds(env, 'taskms_tasks', 'id', taskIds, 'id, task_no, title, unit_id')
+    const tMap = new Map(tasks.map((t) => [String(t.id), t]))
     rows = rows
       .map((r) => ({ ...r, tasks: tMap.get(String(r.task_id)) || null }))
       .filter((r) => unitIds === null || (r.tasks && unitIds.includes(String((r.tasks as Record<string, unknown>).unit_id))))
   } else if (body.table === 'task_timers' && rows.length) {
+    const userIds = uniqueIds(rows.map((r) => r.user_id))
+    const taskIds = uniqueIds(rows.map((r) => r.task_id))
     const [profs, tasks] = await Promise.all([
-      env.DB.prepare('SELECT id, full_name FROM taskms_profiles').all<{ id: string; full_name: string }>(),
-      env.DB.prepare('SELECT id, title, task_no, status, priority, due_date, estimated_minutes FROM taskms_tasks').all<Record<string, unknown>>(),
+      selectByIds(env, 'taskms_profiles', 'id', userIds, 'id, full_name'),
+      selectByIds(env, 'taskms_tasks', 'id', taskIds, 'id, title, task_no, status, priority, due_date, estimated_minutes'),
     ])
-    const pMap = new Map((profs.results || []).map((p) => [p.id, { full_name: p.full_name }]))
-    const tMap = new Map((tasks.results || []).map((t) => [String(t.id), t]))
+    const pMap = new Map(profs.map((p) => [String(p.id), { full_name: p.full_name }]))
+    const tMap = new Map(tasks.map((t) => [String(t.id), t]))
     rows = rows.map((r) => ({
       ...r,
       profiles: pMap.get(String(r.user_id)) || null,
       tasks: tMap.get(String(r.task_id)) || null,
     }))
   } else if (body.table === 'work_plan_items' && rows.length) {
+    const planIds = uniqueIds(rows.map((r) => r.plan_id))
+    const taskIds = uniqueIds(rows.map((r) => r.task_id))
     const [plans, tasks, assn] = await Promise.all([
-      env.DB.prepare('SELECT id, unit_id FROM taskms_work_plans').all<{ id: string; unit_id: string }>(),
-      env.DB.prepare('SELECT id, title, task_no, status, completed_at, due_date, progress FROM taskms_tasks').all<Record<string, unknown>>(),
-      env.DB.prepare('SELECT task_id, user_id FROM taskms_task_assignees').all<{ task_id: string; user_id: string }>(),
+      selectByIds(env, 'taskms_work_plans', 'id', planIds, 'id, unit_id'),
+      selectByIds(env, 'taskms_tasks', 'id', taskIds, 'id, title, task_no, status, completed_at, due_date, progress'),
+      selectByIds(env, 'taskms_task_assignees', 'task_id', taskIds, 'task_id, user_id'),
     ])
-    const plMap = new Map((plans.results || []).map((p) => [p.id, { unit_id: p.unit_id }]))
-    const tMap = new Map((tasks.results || []).map((t) => [String(t.id), t]))
+    const plMap = new Map(plans.map((p) => [String(p.id), { unit_id: p.unit_id }]))
+    const tMap = new Map(tasks.map((t) => [String(t.id), t]))
+    const aMap = new Map<string, { user_id: unknown }[]>()
+    for (const a of assn) {
+      const tid = String(a.task_id)
+      if (!aMap.has(tid)) aMap.set(tid, [])
+      aMap.get(tid)!.push({ user_id: a.user_id })
+    }
     rows = rows.map((r) => {
       const t = tMap.get(String(r.task_id))
       return {
         ...r,
         work_plans: plMap.get(String(r.plan_id)) || null,
-        tasks: t ? { ...t, task_assignees: (assn.results || []).filter((a) => a.task_id === r.task_id).map((a) => ({ user_id: a.user_id })) } : null,
+        tasks: t ? { ...t, task_assignees: aMap.get(String(r.task_id)) || [] } : null,
       }
     }).filter((r) => unitIds === null || (r.work_plans && unitIds.includes(String((r.work_plans as { unit_id: string }).unit_id))))
-  } else if (body.table === 'task_notes' && rows.length) {
-    if (profile.role === 'staff') rows = rows.filter((r) => r.visibility === 'Team')
-    else if (profile.role === 'manager') rows = rows.filter((r) => r.visibility !== 'Admin')
   }
 
-  return json({ data: rows })
+  return json({ data: rows, ...(total !== undefined ? { total } : {}) }, 200, req)
 }
 
 async function handleTaskApi(req: Request, env: Env): Promise<Response> {
-  if (req.method !== 'POST') return err('Method not allowed', 405)
+  if (req.method !== 'POST') return err('Method not allowed', 405, req)
   const { profile, userId: myId } = await getActor(req, env)
   const body = (await req.json()) as Record<string, unknown>
   const action = String(body.action || '')
@@ -604,10 +858,10 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
     return t
   }
   const checkAssignees = async (raw: unknown, unitId: string): Promise<string[]> => {
-    const ids = Array.isArray(raw) ? [...new Set(raw.map(String).filter(Boolean))] : []
+    const ids = Array.isArray(raw) ? uniqueIds(raw) : []
     if (!ids.length) throw new Error('Select at least one assignee')
     const marks = ids.map(() => '?').join(',')
-    const profs = await env.DB.prepare(`SELECT id, status, manager_id FROM taskms_profiles WHERE id IN (${marks})`).bind(...ids).all<{ id: string; status: string; manager_id: string | null }>()
+    const profs = await env.DB.prepare(`SELECT id, status FROM taskms_profiles WHERE id IN (${marks})`).bind(...ids).all<{ id: string; status: string }>()
     if ((profs.results || []).length !== ids.length || (profs.results || []).some((u) => u.status !== 'Active')) {
       throw new Error('An assignee is invalid or inactive')
     }
@@ -633,19 +887,21 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const tempPassword = randHex(8) + 'A!'
       const salt = randHex(18)
       const hash = await pbkdf2Hash(tempPassword, salt)
-      await env.DB.prepare(
-        `INSERT INTO taskms_profiles (id, user_code, full_name, email, password_hash, password_salt, phone, alternate_phone, address, joining_date, designation, department_id, manager_id, role, status, created_at, updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Active',?,?)`
-      ).bind(
-        newId, userCode, full_name, email, hash, salt,
-        safeText(body.phone, 30) || null, safeText(body.alternate_phone, 30) || null,
-        safeText(body.address, 500) || null, body.joining_date || null,
-        safeText(body.designation, 80) || null, body.department_id || null,
-        body.manager_id || null, role, ts, ts,
-      ).run()
-      await env.DB.prepare(
-        "INSERT INTO taskms_unit_memberships (id, unit_id, user_id, role, status, created_at) VALUES (?,?,?,?,'Active',?)"
-      ).bind(crypto.randomUUID(), unitId, newId, role === 'admin' ? 'unit_admin' : role === 'manager' ? 'manager' : 'staff', ts).run()
+      await env.DB.batch([
+        env.DB.prepare(
+          `INSERT INTO taskms_profiles (id, user_code, full_name, email, password_hash, password_salt, phone, alternate_phone, address, joining_date, designation, department_id, manager_id, role, status, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Active',?,?)`
+        ).bind(
+          newId, userCode, full_name, email, hash, salt,
+          safeText(body.phone, 30) || null, safeText(body.alternate_phone, 30) || null,
+          safeText(body.address, 500) || null, body.joining_date || null,
+          safeText(body.designation, 80) || null, body.department_id || null,
+          body.manager_id || null, role, ts, ts,
+        ),
+        env.DB.prepare(
+          "INSERT INTO taskms_unit_memberships (id, unit_id, user_id, role, status, created_at) VALUES (?,?,?,?,'Active',?)"
+        ).bind(crypto.randomUUID(), unitId, newId, role === 'admin' ? 'unit_admin' : role === 'manager' ? 'manager' : 'staff', ts),
+      ])
 
       let access: Record<string, unknown> = {}
       if (role === 'staff') {
@@ -662,7 +918,7 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       }
       await addUserTimeline(env, newId, myId, 'Account Created', `Account created with role ${role}`)
       await addAudit(env, myId, 'USER_CREATED', 'profile', newId, { role })
-      return json({ user: { id: newId, user_code: userCode, full_name, email, role }, ...access })
+      return json({ user: { id: newId, user_code: userCode, full_name, email, role }, ...access }, 200, req)
     }
     case 'update_user': {
       adminOnly()
@@ -674,6 +930,8 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
         if (Object.hasOwn(body, k)) {
           if (id === myId && k === 'status' && body[k] !== 'Active') throw new Error('Cannot deactivate yourself')
           if (id === myId && k === 'role' && body[k] !== 'admin') throw new Error('Cannot demote yourself')
+          if (k === 'status' && !['Active', 'Inactive', 'Suspended'].includes(String(body[k]))) throw new Error('Invalid status')
+          if (k === 'role' && !['admin', 'manager', 'staff'].includes(String(body[k]))) throw new Error('Invalid role')
           sets.push(`${k} = ?`)
           params.push(body[k] || null)
         }
@@ -691,7 +949,7 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       }
       const user = await env.DB.prepare('SELECT id, full_name, status, role FROM taskms_profiles WHERE id=?').bind(id).first()
       await addUserTimeline(env, id, myId, 'Profile Updated', `Fields changed: ${Object.keys(body).filter((k) => allowed.includes(k)).join(', ')}`)
-      return json({ user })
+      return json({ user }, 200, req)
     }
     case 'add_user_note': {
       const id = String(body.user_id || '')
@@ -700,7 +958,7 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       if (profile.role !== 'admin' && id !== myId) throw new Error('Cannot add notes to this profile')
       const visibility = body.visibility === 'Admin' && profile.role === 'admin' ? 'Admin' : 'User'
       await addUserTimeline(env, id, myId, 'Note', note, visibility)
-      return json({ success: true })
+      return json({ success: true }, 200, req)
     }
     case 'get_link': {
       adminOnly()
@@ -716,10 +974,10 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
         const salt = randHex(18)
         await env.DB.prepare('INSERT INTO taskms_user_access_links (id, user_id, nonce, token_hash, pin_salt, pin_hash, is_active, created_at, updated_at) VALUES (?,?,?,?,?,?,1,?,?)')
           .bind(crypto.randomUUID(), uid, nonce, await sha256(token), salt, await pbkdf2Hash(pin, salt), ts, ts).run()
-        return json({ link_token: token, temporary_pin: pin, restored: true })
+        return json({ link_token: token, temporary_pin: pin, restored: true }, 200, req)
       }
       const token = await hmacHex(getLinkSecret(env), `${uid}:${String(link.nonce)}`)
-      return json({ link_token: token })
+      return json({ link_token: token }, 200, req)
     }
     case 'rotate_link': {
       adminOnly()
@@ -730,7 +988,7 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
         .bind(nonce, await sha256(token), ts, uid).run()
       await env.DB.prepare('UPDATE taskms_profiles SET token_valid_after=? WHERE id=?').bind(Math.floor(Date.now() / 1000), uid).run()
       await addUserTimeline(env, uid, myId, 'QR Regenerated', 'A new secure access link was issued')
-      return json({ link_token: token })
+      return json({ link_token: token }, 200, req)
     }
     case 'reset_pin': {
       adminOnly()
@@ -741,7 +999,7 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
         .bind(await pbkdf2Hash(pin, salt), salt, ts, uid).run()
       await env.DB.prepare('UPDATE taskms_profiles SET token_valid_after=? WHERE id=?').bind(Math.floor(Date.now() / 1000), uid).run()
       await addUserTimeline(env, uid, myId, 'PIN Reset', 'Access PIN reset by administrator')
-      return json({ temporary_pin: pin })
+      return json({ temporary_pin: pin }, 200, req)
     }
     case 'change_pin': {
       if (profile.role !== 'staff') throw new Error('PIN change is for QR staff users')
@@ -750,7 +1008,7 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       if (!l || !timingSafeEq(await pbkdf2Hash(body.current_pin, l.pin_salt), l.pin_hash)) throw new Error('Current PIN incorrect')
       const salt = randHex(18)
       await env.DB.prepare('UPDATE taskms_user_access_links SET pin_hash=?, pin_salt=?, updated_at=? WHERE user_id=?').bind(await pbkdf2Hash(body.new_pin, salt), salt, ts, myId).run()
-      return json({ success: true })
+      return json({ success: true }, 200, req)
     }
     case 'create_task': {
       managerOnly()
@@ -761,28 +1019,35 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const assignees = await checkAssignees(body.assignees, unitId)
       const reqId = String(body.client_request_id || crypto.randomUUID())
       const dup = await env.DB.prepare('SELECT id, task_no, title FROM taskms_tasks WHERE client_request_id=?').bind(reqId).first()
-      if (dup) return json({ task: dup, duplicate: true })
+      if (dup) return json({ task: dup, duplicate: true }, 200, req)
       const taskId = crypto.randomUUID()
       const taskNo = await nextCode(env, 'task_no', 'TSK')
       const priority = ['Low', 'Normal', 'High', 'Urgent'].includes(String(body.priority)) ? String(body.priority) : 'Normal'
-      await env.DB.prepare(
-        `INSERT INTO taskms_tasks (id, unit_id, task_no, title, description, project_id, priority, status, progress, start_date, due_date, due_time, estimated_minutes, created_by, supervisor_id, client_request_id, created_at, updated_at)
-         VALUES (?,?,?,?,?,?,?,'Assigned',0,?,?,?,?,?,?,?,?,?)`
-      ).bind(
-        taskId, unitId, taskNo, title, safeText(body.description, 8000) || null, body.project_id || null, priority,
-        body.start_date || null, body.due_date || null, body.due_time || null,
-        Math.max(0, Math.min(100000, Math.trunc(Number(body.estimated_minutes) || 0))),
-        myId, body.supervisor_id || myId, reqId, ts, ts,
-      ).run()
-      for (const uid of assignees) {
-        await env.DB.prepare('INSERT INTO taskms_task_assignees (id, task_id, user_id, assigned_by, progress, created_at) VALUES (?,?,?,?,0,?)')
-          .bind(crypto.randomUUID(), taskId, uid, myId, ts).run()
-        await addUserTimeline(env, uid, myId, 'Task Assigned', `Assigned ${taskNo}: ${title}`)
-      }
-      await addTimeline(env, taskId, myId, 'Task Created', 'Task created and assigned')
+      const batch: D1PreparedStatement[] = [
+        env.DB.prepare(
+          `INSERT INTO taskms_tasks (id, unit_id, task_no, title, description, project_id, priority, status, progress, start_date, due_date, due_time, estimated_minutes, created_by, supervisor_id, client_request_id, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?,'Assigned',0,?,?,?,?,?,?,?,?,?)`
+        ).bind(
+          taskId, unitId, taskNo, title, safeText(body.description, 8000) || null, body.project_id || null, priority,
+          body.start_date || null, body.due_date || null, body.due_time || null,
+          Math.max(0, Math.min(100000, Math.trunc(Number(body.estimated_minutes) || 0))),
+          myId, body.supervisor_id || myId, reqId, ts, ts,
+        ),
+        ...assignees.map((uid) =>
+          env.DB.prepare('INSERT INTO taskms_task_assignees (id, task_id, user_id, assigned_by, progress, created_at) VALUES (?,?,?,?,0,?)')
+            .bind(crypto.randomUUID(), taskId, uid, myId, ts)
+        ),
+        ...assignees.map((uid) =>
+          env.DB.prepare('INSERT INTO taskms_user_timeline (id, user_id, actor_id, entry_type, description, visibility, created_at) VALUES (?,?,?,?,?,?,?)')
+            .bind(crypto.randomUUID(), uid, myId, 'Task Assigned', `Assigned ${taskNo}: ${title}`, 'User', ts)
+        ),
+        env.DB.prepare('INSERT INTO taskms_task_timeline (id, task_id, actor_id, entry_type, description, visibility, created_at) VALUES (?,?,?,?,?,?,?)')
+          .bind(crypto.randomUUID(), taskId, myId, 'Task Created', 'Task created and assigned', 'Team', ts),
+      ]
+      await env.DB.batch(batch)
       await notifyUsers(env, assignees, 'New Task Assigned', `${taskNo} · ${title}`, taskId)
       await addAudit(env, myId, 'TASK_CREATED', 'task', taskId, { assignees })
-      return json({ task: { id: taskId, task_no: taskNo, title } })
+      return json({ task: { id: taskId, task_no: taskNo, title } }, 200, req)
     }
     case 'update_task': {
       const t = await taskManager()
@@ -792,6 +1057,7 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const params: unknown[] = []
       for (const k of allowed) {
         if (Object.hasOwn(body, k)) {
+          if (k === 'priority' && !['Low', 'Normal', 'High', 'Urgent'].includes(String(body[k]))) throw new Error('Invalid priority')
           sets.push(`${k} = ?`)
           params.push(body[k] || null)
         }
@@ -802,7 +1068,7 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
         await env.DB.prepare(`UPDATE taskms_tasks SET ${sets.join(', ')} WHERE id=?`).bind(...params).run()
       }
       await addTimeline(env, t.id, myId, 'Task Updated', 'Task details updated')
-      return json({ success: true })
+      return json({ success: true }, 200, req)
     }
     case 'assign_task': {
       const t = await taskManager()
@@ -811,16 +1077,19 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const old = (prev.results || []).map((x) => x.user_id)
       const additions = ids.filter((id) => !old.includes(id))
       const removals = old.filter((id) => !ids.includes(id))
-      for (const uid of additions) {
-        await env.DB.prepare('INSERT OR IGNORE INTO taskms_task_assignees (id, task_id, user_id, assigned_by, progress, created_at) VALUES (?,?,?,?,0,?)')
-          .bind(crypto.randomUUID(), t.id, uid, myId, ts).run()
-      }
-      for (const uid of removals) {
-        await env.DB.prepare('DELETE FROM taskms_task_assignees WHERE task_id=? AND user_id=?').bind(t.id, uid).run()
-      }
+      const stmts: D1PreparedStatement[] = [
+        ...additions.map((uid) =>
+          env.DB.prepare('INSERT OR IGNORE INTO taskms_task_assignees (id, task_id, user_id, assigned_by, progress, created_at) VALUES (?,?,?,?,0,?)')
+            .bind(crypto.randomUUID(), t.id, uid, myId, ts)
+        ),
+        ...removals.map((uid) =>
+          env.DB.prepare('DELETE FROM taskms_task_assignees WHERE task_id=? AND user_id=?').bind(t.id, uid)
+        ),
+      ]
+      if (stmts.length) await env.DB.batch(stmts)
       await addTimeline(env, t.id, myId, 'Reassigned', `Assignees updated (+${additions.length}, -${removals.length})`)
       await notifyUsers(env, additions, 'New Task Assigned', t.title, t.id)
-      return json({ success: true })
+      return json({ success: true }, 200, req)
     }
     case 'update_progress': {
       const t = await task()
@@ -828,6 +1097,7 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const value = Number(body.progress)
       if (!Number.isInteger(value) || value < 0 || value > 100) throw new Error('Progress must be 0–100')
       const assignee = String(body.assignee_id || myId)
+      if (profile.role === 'staff' && assignee !== myId) throw new Error('You cannot update another user progress')
       await env.DB.prepare('UPDATE taskms_task_assignees SET progress=? WHERE task_id=? AND user_id=?').bind(value, t.id, assignee).run()
       const all = await env.DB.prepare('SELECT progress FROM taskms_task_assignees WHERE task_id=?').bind(t.id).all<{ progress: number }>()
       const list = all.results || []
@@ -835,19 +1105,23 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       await env.DB.prepare("UPDATE taskms_tasks SET progress=?, status=CASE WHEN status='Assigned' THEN 'In Progress' ELSE status END, updated_at=? WHERE id=?")
         .bind(mean, ts, t.id).run()
       await addTimeline(env, t.id, myId, 'Progress Updated', `Progress updated to ${value}% (overall ${mean}%)`)
-      return json({ progress: mean })
+      return json({ progress: mean }, 200, req)
     }
     case 'timer_transition': {
       const t = await task()
       const act = String(body.timer_action || '')
       if (!['start', 'pause', 'resume', 'stop'].includes(act)) throw new Error('Invalid timer control')
       const target = String(body.user_id || myId)
+      const mRole = await getMemberRole(env, myId, t.unit_id)
+      const canControl = profile.role === 'admin' || (mRole && ['manager', 'unit_admin'].includes(mRole))
+      if (!canControl && target !== myId) throw new Error('Staff can only control their own timer')
+      if (act === 'stop' && !canControl) throw new Error('Only Admin/Manager can stop a work timer')
       const reason = safeText(body.reason, 500) || null
       if (act === 'pause' && !reason) throw new Error('Pause reason required')
       const reqId = String(body.request_id || crypto.randomUUID())
       const timer = await runTimerTransition(env, t.id, target, myId, act, reason, reqId)
       await addAudit(env, myId, `TIMER_${act.toUpperCase()}`, 'task', t.id, { staff_id: target, reason })
-      return json({ timer, success: true })
+      return json({ timer, success: true }, 200, req)
     }
     case 'verify_task_time': {
       const t = await taskManager()
@@ -855,11 +1129,12 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const timer = await env.DB.prepare('SELECT elapsed_seconds, state FROM taskms_task_timers WHERE task_id=? AND user_id=?').bind(t.id, staff).first<{ elapsed_seconds: number; state: string }>()
       if (!timer || timer.state !== 'stopped') throw new Error('Stopped staff timer not found')
       const seconds = Number(body.verified_seconds)
+      if (!Number.isInteger(seconds) || seconds < 0 || seconds > 315360000) throw new Error('Invalid verified time')
       const remarks = safeText(body.remarks, 1000)
       await env.DB.prepare('INSERT INTO taskms_task_time_reviews (id, task_id, user_id, reviewer_id, logged_seconds, verified_seconds, remarks, created_at) VALUES (?,?,?,?,?,?,?,?)')
         .bind(crypto.randomUUID(), t.id, staff, myId, timer.elapsed_seconds, seconds, remarks, ts).run()
       await addTimeline(env, t.id, myId, 'Time Verified', `Staff time verified: ${seconds}s. ${remarks}`)
-      return json({ success: true })
+      return json({ success: true }, 200, req)
     }
     case 'change_status': {
       const t = await task()
@@ -878,7 +1153,7 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       await env.DB.prepare('UPDATE taskms_tasks SET status=?, completed_at=?, completed_by=?, updated_at=? WHERE id=?')
         .bind(next, next === 'Completed' ? ts : null, next === 'Completed' ? myId : null, ts, t.id).run()
       await addTimeline(env, t.id, myId, 'Status Changed', `${t.status} → ${next}`)
-      return json({ success: true })
+      return json({ success: true }, 200, req)
     }
     case 'review_task': {
       const t = await taskManager()
@@ -895,51 +1170,60 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       await addTimeline(env, t.id, myId, decision === 'Approved' ? 'Approved' : 'Returned for Correction', remarks || decision)
       const assn = await env.DB.prepare('SELECT user_id FROM taskms_task_assignees WHERE task_id=?').bind(t.id).all<{ user_id: string }>()
       await notifyUsers(env, (assn.results || []).map((a) => a.user_id), decision === 'Approved' ? 'Task Approved' : 'Task Returned', t.title, t.id)
-      return json({ success: true })
+      return json({ success: true }, 200, req)
     }
     case 'add_note': {
       const t = await task()
       const content = safeText(body.body, 4000)
       if (!content) throw new Error('Note required')
       const visibility = ['Team', 'Manager', 'Admin'].includes(String(body.visibility)) ? String(body.visibility) : 'Team'
+      if (visibility === 'Admin' && profile.role !== 'admin') throw new Error('Admin-only notes require Admin access')
+      if (visibility === 'Manager' && !['admin', 'manager'].includes(profile.role)) throw new Error('Manager notes require manager access')
       const noteType = ['General', 'Work Update', 'Issue', 'Instruction', 'Follow-up', 'Important'].includes(String(body.note_type)) ? String(body.note_type) : 'General'
       const attachment = safeText(body.attachment_url, 1000) || null
+      if (attachment && !isSafeUrl(attachment)) throw new Error('Use a valid HTTPS or uploaded file link')
       await env.DB.prepare('INSERT INTO taskms_task_notes (id, task_id, author_id, body, visibility, note_type, attachment_url, is_pinned, created_at) VALUES (?,?,?,?,?,?,?,0,?)')
         .bind(crypto.randomUUID(), t.id, myId, content, visibility, noteType, attachment, ts).run()
       await addTimeline(env, t.id, myId, 'Note Added', `${noteType} note added`, visibility)
-      return json({ success: true })
+      return json({ success: true }, 200, req)
     }
     case 'edit_task_note': {
       const t = await task()
       const noteId = String(body.note_id || '')
       const content = safeText(body.body, 4000)
+      if (!content) throw new Error('Note cannot be empty')
       const note = await env.DB.prepare('SELECT * FROM taskms_task_notes WHERE id=? AND task_id=?').bind(noteId, t.id).first<Record<string, unknown>>()
       if (!note) throw new Error('Note not found')
       if (note.author_id !== myId && profile.role !== 'admin') throw new Error('Only note author or Admin can edit')
-      await env.DB.prepare('UPDATE taskms_task_notes SET body=?, edited_at=? WHERE id=?').bind(content, ts, noteId).run()
-      await env.DB.prepare('INSERT INTO taskms_task_note_edits (id, note_id, editor_id, old_body, new_body, created_at) VALUES (?,?,?,?,?,?)')
-        .bind(crypto.randomUUID(), noteId, myId, String(note.body), content, ts).run()
-      return json({ success: true })
+      await env.DB.batch([
+        env.DB.prepare('UPDATE taskms_task_notes SET body=?, edited_at=? WHERE id=?').bind(content, ts, noteId),
+        env.DB.prepare('INSERT INTO taskms_task_note_edits (id, note_id, editor_id, old_body, new_body, created_at) VALUES (?,?,?,?,?,?)')
+          .bind(crypto.randomUUID(), noteId, myId, String(note.body), content, ts),
+      ])
+      return json({ success: true }, 200, req)
     }
     case 'pin_task_note': {
-      await taskManager()
-      await env.DB.prepare('UPDATE taskms_task_notes SET is_pinned=? WHERE id=?').bind(body.is_pinned ? 1 : 0, String(body.note_id || '')).run()
-      return json({ success: true })
+      const t = await taskManager()
+      await env.DB.prepare('UPDATE taskms_task_notes SET is_pinned=? WHERE id=? AND task_id=?').bind(body.is_pinned ? 1 : 0, String(body.note_id || ''), t.id).run()
+      return json({ success: true }, 200, req)
     }
     case 'add_followup': {
       const t = await task()
+      const when = String(body.followup_at || '')
+      if (!when || Number.isNaN(Date.parse(when))) throw new Error('Valid follow-up date/time required')
       await env.DB.prepare('INSERT INTO taskms_task_followups (id, task_id, created_by, followup_at, method, remarks, outcome, created_at) VALUES (?,?,?,?,?,?,?,?)')
-        .bind(crypto.randomUUID(), t.id, myId, String(body.followup_at), safeText(body.method, 35) || 'Call', safeText(body.remarks, 1500), safeText(body.outcome, 500) || null, ts).run()
-      await addTimeline(env, t.id, myId, 'Follow-up Added', `Follow-up scheduled: ${String(body.followup_at)}`)
-      return json({ success: true })
+        .bind(crypto.randomUUID(), t.id, myId, when, safeText(body.method, 35) || 'Call', safeText(body.remarks, 1500), safeText(body.outcome, 500) || null, ts).run()
+      await addTimeline(env, t.id, myId, 'Follow-up Added', `Follow-up scheduled: ${when}`)
+      return json({ success: true }, 200, req)
     }
     case 'complete_followup': {
       const id = String(body.followup_id || '')
-      const f = await env.DB.prepare('SELECT id, task_id FROM taskms_task_followups WHERE id=?').bind(id).first<{ id: string; task_id: string }>()
+      const f = await env.DB.prepare('SELECT id, task_id, created_by FROM taskms_task_followups WHERE id=?').bind(id).first<{ id: string; task_id: string; created_by: string }>()
       if (!f) throw new Error('Follow-up not found')
       await requireTaskAccess(env, profile, f.task_id, true)
+      if (profile.role === 'staff' && f.created_by !== myId) throw new Error('Only own follow-up can be completed')
       await env.DB.prepare('UPDATE taskms_task_followups SET completed_at=?, outcome=? WHERE id=?').bind(ts, safeText(body.outcome, 500) || 'Completed', id).run()
-      return json({ success: true })
+      return json({ success: true }, 200, req)
     }
     case 'add_checklist': {
       const t = await task()
@@ -948,25 +1232,26 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const id = crypto.randomUUID()
       await env.DB.prepare('INSERT INTO taskms_task_checklist (id, task_id, label, is_done, created_by, created_at) VALUES (?,?,?,0,?,?)')
         .bind(id, t.id, label, myId, ts).run()
-      return json({ id })
+      return json({ id }, 200, req)
     }
     case 'toggle_checklist': {
       const t = await task()
       const done = Boolean(body.is_done)
       await env.DB.prepare('UPDATE taskms_task_checklist SET is_done=?, done_by=?, done_at=? WHERE id=? AND task_id=?')
         .bind(done ? 1 : 0, done ? myId : null, done ? ts : null, String(body.item_id || ''), t.id).run()
-      return json({ success: true })
+      return json({ success: true }, 200, req)
     }
     case 'add_evidence': {
       const t = await task()
       const label = safeText(body.label, 180)
       const url = safeText(body.url, 2000)
-      if (!label || !url) throw new Error('Evidence requires label and link')
+      if (!label || !isSafeUrl(url)) throw new Error('Evidence requires label and valid HTTPS or uploaded file link')
       const id = crypto.randomUUID()
-      await env.DB.prepare('INSERT INTO taskms_task_evidence (id, task_id, label, url, kind, created_by, created_at) VALUES (?,?,?,?,?,?,?)')
-        .bind(id, t.id, label, url, url.startsWith('/api/files/') ? 'File' : 'Link', myId, ts).run()
+      const r2Key = url.startsWith('/api/files/') ? decodeURIComponent(url.slice('/api/files/'.length)) : null
+      await env.DB.prepare('INSERT INTO taskms_task_evidence (id, task_id, label, url, kind, r2_key, created_by, created_at) VALUES (?,?,?,?,?,?,?,?)')
+        .bind(id, t.id, label, url, r2Key ? 'File' : 'Link', r2Key, myId, ts).run()
       await addTimeline(env, t.id, myId, 'Evidence Added', label)
-      return json({ id })
+      return json({ id }, 200, req)
     }
     case 'create_notice': {
       adminOnly()
@@ -975,18 +1260,24 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       await env.DB.prepare(
         'INSERT INTO taskms_notices (id, unit_id, title, message, priority, target_type, target_user_id, target_department_id, target_manager_id, start_date, end_date, is_active, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,1,?,?)'
       ).bind(id, unitId, safeText(body.title, 180), safeText(body.message, 4000), body.priority || 'Normal', body.target_type || 'all', body.target_user_id || null, body.target_department_id || null, body.target_manager_id || null, body.start_date || null, body.end_date || null, myId, ts).run()
-      return json({ id })
+      return json({ id }, 200, req)
     }
     case 'toggle_notice': {
       const n = await env.DB.prepare('SELECT unit_id FROM taskms_notices WHERE id=?').bind(String(body.notice_id || '')).first<{ unit_id: string }>()
       if (!n) throw new Error('Notice not found')
       await canManage(n.unit_id)
       await env.DB.prepare('UPDATE taskms_notices SET is_active=? WHERE id=?').bind(body.is_active ? 1 : 0, String(body.notice_id)).run()
-      return json({ success: true })
+      return json({ success: true }, 200, req)
     }
     case 'read_notice': {
-      await env.DB.prepare('INSERT OR IGNORE INTO taskms_notice_reads (notice_id, user_id, read_at) VALUES (?,?,?)').bind(String(body.notice_id || ''), myId, ts).run()
-      return json({ success: true })
+      const id = String(body.notice_id || '')
+      const n = await env.DB.prepare('SELECT * FROM taskms_notices WHERE id=?').bind(id).first<Record<string, unknown>>()
+      if (!n || !n.is_active) throw new Error('Notice unavailable')
+      await canView(String(n.unit_id))
+      const allowed = profile.role === 'admin' || n.target_type === 'all' || (n.target_type === 'user' && n.target_user_id === myId) || (n.target_type === 'department' && n.target_department_id === profile.department_id) || (n.target_type === 'manager_team' && (n.target_manager_id === profile.manager_id || n.target_manager_id === myId))
+      if (!allowed) throw new Error('Not authorized to read notice')
+      await env.DB.prepare('INSERT OR IGNORE INTO taskms_notice_reads (notice_id, user_id, read_at) VALUES (?,?,?)').bind(id, myId, ts).run()
+      return json({ success: true }, 200, req)
     }
     case 'create_project': {
       const unitId = await mustUnit(body.unit_id)
@@ -997,7 +1288,7 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const project_no = await nextCode(env, 'project_no', 'PRJ')
       await env.DB.prepare("INSERT INTO taskms_projects (id, unit_id, project_no, name, description, status, manager_id, created_at, updated_at) VALUES (?,?,?,?,?,'Active',?,?,?)")
         .bind(id, unitId, project_no, name, safeText(body.description, 1500) || null, body.manager_id || myId, ts, ts).run()
-      return json({ project: { id, project_no, name } })
+      return json({ project: { id, project_no, name } }, 200, req)
     }
     case 'create_milestone': {
       const p = await env.DB.prepare('SELECT id, unit_id FROM taskms_projects WHERE id=?').bind(String(body.project_id || '')).first<{ id: string; unit_id: string }>()
@@ -1006,19 +1297,24 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const id = crypto.randomUUID()
       await env.DB.prepare('INSERT INTO taskms_project_milestones (id, project_id, title, due_date, is_done, created_at) VALUES (?,?,?,?,0,?)')
         .bind(id, p.id, safeText(body.title, 180), body.due_date || null, ts).run()
-      return json({ id })
+      return json({ id }, 200, req)
     }
     case 'complete_milestone': {
-      await env.DB.prepare('UPDATE taskms_project_milestones SET is_done=? WHERE id=?').bind(body.is_done ? 1 : 0, String(body.milestone_id || '')).run()
-      return json({ success: true })
+      const m = await env.DB.prepare('SELECT m.id, p.unit_id FROM taskms_project_milestones m JOIN taskms_projects p ON p.id = m.project_id WHERE m.id=?')
+        .bind(String(body.milestone_id || '')).first<{ id: string; unit_id: string }>()
+      if (!m) throw new Error('Milestone not found')
+      await canManage(m.unit_id)
+      await env.DB.prepare('UPDATE taskms_project_milestones SET is_done=? WHERE id=?').bind(body.is_done ? 1 : 0, m.id).run()
+      return json({ success: true }, 200, req)
     }
     case 'create_department': {
       const unitId = await mustUnit(body.unit_id)
       await canManage(unitId)
       const id = crypto.randomUUID()
       const name = safeText(body.name, 100)
+      if (name.length < 2) throw new Error('Department name required')
       await env.DB.prepare('INSERT INTO taskms_departments (id, unit_id, name, created_at) VALUES (?,?,?,?)').bind(id, unitId, name, ts).run()
-      return json({ department: { id, name } })
+      return json({ department: { id, name } }, 200, req)
     }
     case 'create_unit': {
       adminOnly()
@@ -1026,10 +1322,12 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const name = safeText(body.name, 160)
       const code = safeText(body.code, 40).toUpperCase().replace(/[^A-Z0-9_]/g, '_')
       const color = /^#[a-f0-9]{6}$/i.test(String(body.color)) ? String(body.color) : '#2463eb'
-      await env.DB.prepare("INSERT INTO taskms_business_units (id, code, name, description, color, status, created_at, updated_at) VALUES (?,?,?,?,?,'Active',?,?)")
-        .bind(id, code, name, safeText(body.description, 1000) || null, color, ts, ts).run()
-      await env.DB.prepare("INSERT OR IGNORE INTO taskms_working_calendars (unit_id, weekly_off) VALUES (?, '[6]')").bind(id).run()
-      return json({ unit: { id, name, code } })
+      await env.DB.batch([
+        env.DB.prepare("INSERT INTO taskms_business_units (id, code, name, description, color, status, created_at, updated_at) VALUES (?,?,?,?,?,'Active',?,?)")
+          .bind(id, code, name, safeText(body.description, 1000) || null, color, ts, ts),
+        env.DB.prepare("INSERT OR IGNORE INTO taskms_working_calendars (unit_id, weekly_off) VALUES (?, '[6]')").bind(id),
+      ])
+      return json({ unit: { id, name, code } }, 200, req)
     }
     case 'update_unit': {
       adminOnly()
@@ -1044,7 +1342,7 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
         params.push(ts, unitId)
         await env.DB.prepare(`UPDATE taskms_business_units SET ${sets.join(', ')} WHERE id=?`).bind(...params).run()
       }
-      return json({ success: true })
+      return json({ success: true }, 200, req)
     }
     case 'set_unit_member': {
       adminOnly()
@@ -1052,11 +1350,12 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const uid = String(body.user_id || '')
       const role = String(body.role || 'staff')
       const status = body.status === 'Inactive' ? 'Inactive' : 'Active'
+      if (!['unit_admin', 'manager', 'staff', 'viewer'].includes(role)) throw new Error('Invalid unit role')
       await env.DB.prepare(
         `INSERT INTO taskms_unit_memberships (id, unit_id, user_id, role, status, created_at) VALUES (?,?,?,?,?,?)
          ON CONFLICT(unit_id, user_id) DO UPDATE SET role=excluded.role, status=excluded.status`
       ).bind(crypto.randomUUID(), unitId, uid, role, status, ts).run()
-      return json({ success: true })
+      return json({ success: true }, 200, req)
     }
     case 'create_recurring_rule': {
       const unitId = await mustUnit(body.unit_id)
@@ -1065,11 +1364,14 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       await env.DB.prepare(
         'INSERT INTO taskms_recurring_rules (id, unit_id, title, description, priority, assignee_id, frequency, next_run, holiday_behavior, active, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,1,?,?)'
       ).bind(id, unitId, safeText(body.title, 180), safeText(body.description, 3000), body.priority || 'Normal', String(body.assignee_id), String(body.frequency), String(body.next_run), String(body.holiday_behavior || 'Next Working Day'), myId, ts).run()
-      return json({ id })
+      return json({ id }, 200, req)
     }
     case 'toggle_recurring_rule': {
-      await env.DB.prepare('UPDATE taskms_recurring_rules SET active=? WHERE id=?').bind(body.active ? 1 : 0, String(body.rule_id || '')).run()
-      return json({ success: true })
+      const r = await env.DB.prepare('SELECT id, unit_id FROM taskms_recurring_rules WHERE id=?').bind(String(body.rule_id || '')).first<{ id: string; unit_id: string }>()
+      if (!r) throw new Error('Recurring rule not found')
+      await canManage(r.unit_id)
+      await env.DB.prepare('UPDATE taskms_recurring_rules SET active=? WHERE id=?').bind(body.active ? 1 : 0, r.id).run()
+      return json({ success: true }, 200, req)
     }
     case 'run_recurring_rules': {
       adminOnly()
@@ -1081,19 +1383,21 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
         if (already) continue
         const taskId = crypto.randomUUID()
         const taskNo = await nextCode(env, 'task_no', 'TSK')
-        await env.DB.prepare("INSERT INTO taskms_tasks (id, unit_id, task_no, title, description, priority, status, progress, start_date, due_date, created_by, supervisor_id, created_at, updated_at) VALUES (?,?,?,?,?,?,'Assigned',0,?,?,?,?,?,?)")
-          .bind(taskId, String(r.unit_id), taskNo, String(r.title), String(r.description || ''), String(r.priority || 'Normal'), today, today, myId, myId, ts, ts).run()
-        await env.DB.prepare('INSERT INTO taskms_task_assignees (id, task_id, user_id, assigned_by, progress, created_at) VALUES (?,?,?,?,0,?)')
-          .bind(crypto.randomUUID(), taskId, String(r.assignee_id), myId, ts).run()
-        await env.DB.prepare('INSERT INTO taskms_recurring_runs (rule_id, run_date, task_id, created_at) VALUES (?,?,?,?)').bind(String(r.id), today, taskId, ts).run()
         const d = new Date(`${String(r.next_run)}T12:00:00Z`)
         if (r.frequency === 'Daily') d.setUTCDate(d.getUTCDate() + 1)
         else if (r.frequency === 'Weekly') d.setUTCDate(d.getUTCDate() + 7)
         else d.setUTCMonth(d.getUTCMonth() + 1)
-        await env.DB.prepare('UPDATE taskms_recurring_rules SET next_run=? WHERE id=?').bind(d.toISOString().slice(0, 10), String(r.id)).run()
+        await env.DB.batch([
+          env.DB.prepare("INSERT INTO taskms_tasks (id, unit_id, task_no, title, description, priority, status, progress, start_date, due_date, created_by, supervisor_id, created_at, updated_at) VALUES (?,?,?,?,?,?,'Assigned',0,?,?,?,?,?,?)")
+            .bind(taskId, String(r.unit_id), taskNo, String(r.title), String(r.description || ''), String(r.priority || 'Normal'), today, today, myId, myId, ts, ts),
+          env.DB.prepare('INSERT INTO taskms_task_assignees (id, task_id, user_id, assigned_by, progress, created_at) VALUES (?,?,?,?,0,?)')
+            .bind(crypto.randomUUID(), taskId, String(r.assignee_id), myId, ts),
+          env.DB.prepare('INSERT INTO taskms_recurring_runs (rule_id, run_date, task_id, created_at) VALUES (?,?,?,?)').bind(String(r.id), today, taskId, ts),
+          env.DB.prepare('UPDATE taskms_recurring_rules SET next_run=? WHERE id=?').bind(d.toISOString().slice(0, 10), String(r.id)),
+        ])
         created++
       }
-      return json({ created })
+      return json({ created }, 200, req)
     }
     case 'set_work_calendar': {
       adminOnly()
@@ -1102,7 +1406,7 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       await env.DB.prepare(
         'INSERT INTO taskms_working_calendars (unit_id, weekly_off, updated_by, updated_at) VALUES (?,?,?,?) ON CONFLICT(unit_id) DO UPDATE SET weekly_off=excluded.weekly_off, updated_by=excluded.updated_by, updated_at=excluded.updated_at'
       ).bind(unitId, JSON.stringify(weekly), myId, ts).run()
-      return json({ success: true })
+      return json({ success: true }, 200, req)
     }
     case 'create_holiday': {
       adminOnly()
@@ -1110,54 +1414,70 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const id = crypto.randomUUID()
       await env.DB.prepare('INSERT INTO taskms_work_holidays (id, unit_id, title, start_date, end_date, notes, active, created_by, created_at) VALUES (?,?,?,?,?,?,1,?,?)')
         .bind(id, unitId, safeText(body.title, 180), String(body.start_date), String(body.end_date || body.start_date), safeText(body.notes, 1000) || null, myId, ts).run()
-      return json({ holiday: { id } })
+      return json({ holiday: { id } }, 200, req)
     }
     case 'set_holiday_active': {
       adminOnly()
       await env.DB.prepare('UPDATE taskms_work_holidays SET active=? WHERE id=?').bind(body.active === true ? 1 : 0, String(body.holiday_id)).run()
-      return json({ success: true })
+      return json({ success: true }, 200, req)
     }
     case 'authorize_holiday_work': {
       const t = await taskManager()
       await env.DB.prepare(
         'INSERT INTO taskms_holiday_work_authorizations (id, unit_id, task_id, user_id, work_date, reason, authorized_by, created_at) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(task_id, user_id, work_date) DO UPDATE SET reason=excluded.reason'
       ).bind(crypto.randomUUID(), t.unit_id, t.id, String(body.user_id), String(body.work_date), safeText(body.reason, 1000), myId, ts).run()
-      return json({ success: true })
+      return json({ success: true }, 200, req)
     }
     case 'create_work_plan': {
       managerOnly()
       const unitId = await mustUnit(body.unit_id)
+      await canManage(unitId)
       const id = crypto.randomUUID()
       await env.DB.prepare("INSERT INTO taskms_work_plans (id, unit_id, title, description, period_type, period_start, period_end, status, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,'Draft',?,?,?)")
         .bind(id, unitId, safeText(body.title, 180), safeText(body.description, 1000) || null, String(body.period_type), String(body.period_start), String(body.period_end), myId, ts, ts).run()
-      return json({ plan: { id } })
+      return json({ plan: { id } }, 200, req)
     }
     case 'set_work_plan_status': {
-      await env.DB.prepare('UPDATE taskms_work_plans SET status=?, updated_at=? WHERE id=?').bind(String(body.status), ts, String(body.plan_id)).run()
-      return json({ success: true })
+      const plan = await env.DB.prepare('SELECT id, unit_id FROM taskms_work_plans WHERE id=?').bind(String(body.plan_id || '')).first<{ id: string; unit_id: string }>()
+      if (!plan) throw new Error('Plan not found')
+      await canManage(plan.unit_id)
+      const status = String(body.status || '')
+      if (!['Draft', 'Published', 'Archived'].includes(status)) throw new Error('Invalid plan status')
+      await env.DB.prepare('UPDATE taskms_work_plans SET status=?, updated_at=? WHERE id=?').bind(status, ts, plan.id).run()
+      return json({ success: true }, 200, req)
     }
     case 'add_work_plan_item': {
+      const plan = await env.DB.prepare('SELECT id, unit_id, status FROM taskms_work_plans WHERE id=?').bind(String(body.plan_id || '')).first<{ id: string; unit_id: string; status: string }>()
+      if (!plan) throw new Error('Plan not found')
+      await canManage(plan.unit_id)
+      if (plan.status === 'Archived') throw new Error('Cannot edit an archived plan')
       const id = crypto.randomUUID()
       await env.DB.prepare('INSERT INTO taskms_work_plan_items (id, plan_id, task_id, planned_date, planned_minutes, target_outcome, created_at) VALUES (?,?,?,?,?,?,?)')
-        .bind(id, String(body.plan_id), String(body.task_id), String(body.planned_date), Number(body.planned_minutes || 0), safeText(body.target_outcome, 1000) || null, ts).run()
-      return json({ item: { id } })
+        .bind(id, plan.id, String(body.task_id), String(body.planned_date), Number(body.planned_minutes || 0), safeText(body.target_outcome, 1000) || null, ts).run()
+      return json({ item: { id } }, 200, req)
     }
     case 'carry_forward_plan_item': {
-      const src = await env.DB.prepare('SELECT * FROM taskms_work_plan_items WHERE id=?').bind(String(body.item_id)).first<Record<string, unknown>>()
-      if (!src) throw new Error('Plan item not found')
+      const src = await env.DB.prepare('SELECT i.*, p.unit_id FROM taskms_work_plan_items i JOIN taskms_work_plans p ON p.id = i.plan_id WHERE i.id=?').bind(String(body.item_id || '')).first<Record<string, unknown>>()
+      const target = await env.DB.prepare('SELECT id, unit_id, status FROM taskms_work_plans WHERE id=?').bind(String(body.target_plan_id || '')).first<{ id: string; unit_id: string; status: string }>()
+      if (!src || !target) throw new Error('Plan item or target plan not found')
+      await canManage(target.unit_id)
+      if (String(src.unit_id) !== target.unit_id) throw new Error('Cannot carry forward across business units')
+      if (target.status === 'Archived') throw new Error('Target plan is archived')
       const id = crypto.randomUUID()
       await env.DB.prepare('INSERT INTO taskms_work_plan_items (id, plan_id, task_id, planned_date, planned_minutes, target_outcome, carried_from_id, created_at) VALUES (?,?,?,?,?,?,?,?)')
-        .bind(id, String(body.target_plan_id), String(src.task_id), String(body.planned_date), Number(src.planned_minutes || 0), src.target_outcome || null, String(src.id), ts).run()
-      return json({ item: { id } })
+        .bind(id, target.id, String(src.task_id), String(body.planned_date), Number(src.planned_minutes || 0), src.target_outcome || null, String(src.id), ts).run()
+      return json({ item: { id } }, 200, req)
     }
     case 'create_achievement': {
       adminOnly()
       const unitId = await mustUnit(body.unit_id)
       const id = crypto.randomUUID()
       const title = safeText(body.title, 220)
+      const evUrl = safeText(body.evidence_url, 1000) || null
+      if (evUrl && !isSafeUrl(evUrl)) throw new Error('Invalid evidence URL')
       await env.DB.prepare('INSERT INTO taskms_work_achievements (id, unit_id, title, description, achieved_at, project_id, task_id, evidence_url, created_by, request_id, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
-        .bind(id, unitId, title, safeText(body.description, 5000), String(body.achieved_at || ts), body.project_id || null, body.task_id || null, safeText(body.evidence_url, 1000) || null, myId, String(body.request_id || crypto.randomUUID()), ts, ts).run()
-      return json({ achievement: { id, title } })
+        .bind(id, unitId, title, safeText(body.description, 5000), String(body.achieved_at || ts), body.project_id || null, body.task_id || null, evUrl, myId, String(body.request_id || crypto.randomUUID()), ts, ts).run()
+      return json({ achievement: { id, title } }, 200, req)
     }
     case 'update_achievement': {
       adminOnly()
@@ -1167,47 +1487,86 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       } else {
         await env.DB.prepare('UPDATE taskms_work_achievements SET title=?, description=?, updated_at=? WHERE id=?').bind(safeText(body.title, 220), safeText(body.description, 5000), ts, id).run()
       }
-      return json({ success: true })
+      return json({ success: true }, 200, req)
     }
     case 'mark_notification_read': {
       await env.DB.prepare('UPDATE taskms_notifications SET read_at=? WHERE id=? AND user_id=?').bind(ts, String(body.notification_id), myId).run()
-      return json({ success: true })
+      return json({ success: true }, 200, req)
     }
     default:
-      return err(`Unknown action: ${action}`, 400)
+      return err(`Unknown action: ${action}`, 400, req)
   }
 }
 
 async function handleFiles(req: Request, env: Env, url: URL): Promise<Response> {
   if (url.pathname === '/api/files/upload' && req.method === 'POST') {
-    await getActor(req, env)
+    const { userId } = await getActor(req, env)
+    const rlKey = `upload:${userId}`
+    if (!(await checkRateLimit(env, rlKey, 20, 300))) return err('Upload rate limit exceeded. Try again shortly.', 429, req)
+    await recordAttempt(env, rlKey, 20, 300, 5)
     const form = await req.formData()
     const file = form.get('file')
-    if (!(file instanceof File)) return err('File is required', 400)
-    if (file.size > 10 * 1024 * 1024) return err('File exceeds 10MB limit', 413)
+    if (!(file instanceof File)) return err('File is required', 400, req)
+    if (file.size > 10 * 1024 * 1024) return err('File exceeds 10MB limit', 413, req)
+    if (!ALLOWED_UPLOAD_TYPES.has(file.type)) {
+      return err('Unsupported file type. Allowed: PDF, PNG, JPG, WebP, Office docs, TXT, CSV.', 415, req)
+    }
     const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80)
     const key = `taskms/${new Date().toISOString().slice(0, 10)}/${crypto.randomUUID()}-${cleanName}`
-    await env.FILES.put(key, file.stream(), { httpMetadata: { contentType: file.type || 'application/octet-stream' } })
-    return json({ key, url: `/api/files/${encodeURIComponent(key)}`, name: file.name, size: file.size })
+    await env.FILES.put(key, file.stream(), {
+      httpMetadata: { contentType: file.type },
+      customMetadata: { uploadedBy: userId },
+    })
+    return json({ key, url: `/api/files/${encodeURIComponent(key)}`, name: file.name, size: file.size }, 200, req)
   }
   if (req.method === 'GET' && url.pathname.startsWith('/api/files/')) {
+    const { profile } = await getActor(req, env)
     const key = decodeURIComponent(url.pathname.slice('/api/files/'.length))
+    if (!key.startsWith('taskms/') || key.includes('..')) return err('Invalid file key', 400, req)
+    // Verify ownership if linked as task evidence
+    if (profile.role !== 'admin') {
+      const ev = await env.DB.prepare('SELECT task_id FROM taskms_task_evidence WHERE r2_key = ? LIMIT 1').bind(key).first<{ task_id: string }>()
+      if (ev) await requireTaskAccess(env, profile, ev.task_id, false)
+    }
     const obj = await env.FILES.get(key)
-    if (!obj) return err('File not found', 404)
-    const headers = new Headers(CORS)
+    if (!obj) return err('File not found', 404, req)
+    const headers = new Headers(buildSecurityHeaders(req))
     obj.writeHttpMetadata(headers)
+    const ct = headers.get('content-type') || 'application/octet-stream'
+    if (!ct.startsWith('image/')) headers.set('Content-Disposition', 'attachment')
+    headers.set('Cache-Control', 'private, max-age=3600')
     headers.set('etag', obj.httpEtag)
     return new Response(obj.body, { headers })
   }
-  return err('Not found', 404)
+  return err('Not found', 404, req)
+}
+
+async function handleClientError(req: Request, env: Env): Promise<Response> {
+  if (req.method !== 'POST') return err('Method not allowed', 405, req)
+  const ipKey = `client_err:${getClientIp(req)}`
+  if (!(await checkRateLimit(env, ipKey, 15, 60))) return json({ ok: false }, 429, req)
+  await recordAttempt(env, ipKey, 15, 60, 1)
+  const body = (await req.json().catch(() => ({}))) as { message?: string; stack?: string; path?: string }
+  console.error(JSON.stringify({
+    level: 'error',
+    source: 'client',
+    path: safeText(body.path, 200),
+    message: safeText(body.message, 500),
+    stack: safeText(body.stack, 1000),
+  }))
+  return json({ ok: true }, 200, req)
 }
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
-    if (req.method === 'OPTIONS') return new Response('ok', { headers: CORS })
+    if (req.method === 'OPTIONS') return new Response('ok', { headers: buildSecurityHeaders(req) })
     const url = new URL(req.url)
     try {
-      if (url.pathname === '/api/health') return json({ ok: true, backend: 'cloudflare-d1-r2' })
+      if (url.pathname.startsWith('/api/') && !checkOriginCsrf(req)) {
+        return err('Cross-origin request blocked', 403, req)
+      }
+      if (url.pathname === '/api/health') return json({ ok: true, backend: 'cloudflare-d1-r2', hardened: true }, 200, req)
+      if (url.pathname === '/api/client-error') return await handleClientError(req, env)
       if (url.pathname.startsWith('/api/auth/')) return await handleAuth(req, env, url.pathname.slice('/api/auth/'.length))
       if (url.pathname === '/api/staff-auth') return await handleStaffAuth(req, env)
       if (url.pathname === '/api/query') return await handleQuery(req, env)
@@ -1217,8 +1576,8 @@ export default {
     } catch (e) {
       const msg = (e as Error)?.message || 'Server error'
       console.error(JSON.stringify({ level: 'error', path: url.pathname, error: msg }))
-      const status = /unauthorized|expired|revoked|invalid/i.test(msg) ? 401 : /admin|manager|permission|not permitted|not a member/i.test(msg) ? 403 : 400
-      return err(msg, status)
+      const status = /unauthorized|expired|revoked|invalid/i.test(msg) ? 401 : /admin|manager|permission|not permitted|not a member|not authorized/i.test(msg) ? 403 : 400
+      return err(msg, status, req)
     }
   },
 } satisfies ExportedHandler<Env>

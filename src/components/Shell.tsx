@@ -46,7 +46,12 @@ export function Shell({children}:{children:ReactNode}){
   return()=>{void supabase.removeChannel(channel)}
  },[profile?.id,query])
  async function logout(){await supabase.auth.signOut();query.clear();navigate('/login',{replace:true})}
- async function mark(id:string){try{await api('mark_notification_read',{notification_id:id});void query.invalidateQueries({queryKey:['notifications']})}catch(e){toast.error((e as Error).message)}}
+ async function mark(id:string){
+  const prev=query.getQueryData<any[]>(['notifications'])
+  query.setQueryData<any[]>(['notifications'],(old=[])=>old.map(n=>n.id===id?{...n,read_at:new Date().toISOString()}:n))
+  try{await api('mark_notification_read',{notification_id:id});void query.invalidateQueries({queryKey:['notifications']})}
+  catch(e){if(prev)query.setQueryData(['notifications'],prev);toast.error((e as Error).message)}
+ }
  return <div className={`app-shell ${collapsed?'shell-collapsed':''}`}>
   {mobile&&<button className="sidebar-scrim" aria-label="Close navigation" onClick={()=>setMobile(false)}/>}
   <aside className={`sidebar ${mobile?'sidebar-open':''}`}>

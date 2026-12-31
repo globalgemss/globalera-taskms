@@ -3,7 +3,7 @@ import {ArrowUpRight,CalendarDays,CheckCircle2,Clock3,ListChecks,Plus,AlertTrian
 import {useTasks,useNotices,useProfiles,useFollowups} from '../lib/data'
 import {useAuth} from '../lib/auth'
 import {useUnit} from '../lib/units'
-import {Badge,Card,Loader,PageTitle,PrimaryLink} from '../components/UI'
+import {Badge,Card,DashboardSkeleton,PageTitle,PrimaryLink} from '../components/UI'
 import {isOverdue,dateLabel,initials,todayNP} from '../lib/utils'
 import type {Task} from '../lib/types'
 import {StaffHome} from '../components/StaffHome'
@@ -13,7 +13,7 @@ import {Timer} from 'lucide-react'
 const iconMap=[ListChecks,Clock3,CalendarDays,AlertTriangle,CheckCircle2,Target]
 function StatCard({title,value,index,note}:{title:string,value:number,index:number,note:string}){const Icon=iconMap[index%iconMap.length];return <Card className="stat-card"><div className={`stat-icon stat-icon-${index}`}><Icon size={21}/></div><div className="stat-value">{value.toLocaleString()}</div><b>{title}</b><small>{note}</small></Card>}
 export default function Dashboard(){const{profile}=useAuth(),{unit}=useUnit(),nav=useNavigate(),tasksQuery=useTasks(),timerQuery=useTimers(),{data:workPlans=[]}=useWorkPlans(),{data:workItems=[]}=useWorkPlanItems(),{data:adminClocks=[]}=useTaskClocks(),{data:notices=[]}=useNotices(),{data:users=[]}=useProfiles(),{data:followups=[]}=useFollowups()
- if(tasksQuery.isLoading)return <Loader/>
+ if(tasksQuery.isLoading)return <DashboardSkeleton/>
  if(tasksQuery.isError)return <div className="error-box"><strong>Could not load dashboard data.</strong><p style={{margin:'6px 0 12px',fontSize:13}}>{(tasksQuery.error as Error)?.message||'Please check your connection and try again.'}</p><button className="btn btn-secondary" onClick={()=>void tasksQuery.refetch()}>Retry</button></div>
  const tasks=tasksQuery.data||[],today=todayNP()
  const stats=[['Total Tasks',tasks.length,'All assigned work'],['In Progress',tasks.filter(t=>t.status==='In Progress').length,'Currently being worked'],['Due Today',tasks.filter(t=>t.due_date===today&&!['Completed','Cancelled'].includes(t.status)).length,'Requires attention'],['Overdue',tasks.filter(isOverdue).length,'Past due date'],['Completed',tasks.filter(t=>t.status==='Completed').length,'Finished work'],['In Review',tasks.filter(t=>t.status==='Review').length,'Awaiting approval']] as const
