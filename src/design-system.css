@@ -1558,3 +1558,133 @@ body {
   .msg3-mobile-chat .msg3-right { display: none; }
   .msg3-mobile-chat .msg3-mobile-back { display: inline-flex; }
 }
+
+/* ==========================================================================
+   Messages 3-Panel Center Chat Fix & Ultra-Modern WhatsApp/Linear Polish
+   - Pins composer cleanly at the bottom (never clipped!)
+   - Aligns all 3 panels to identical height with sleek thin scrollbars
+   ========================================================================== */
+.msg3-shell {
+  height: calc(100dvh - 208px);
+  min-height: 520px;
+  max-height: 820px;
+}
+.msg3-left,
+.msg3-center,
+.msg3-right {
+  height: 100%;
+  max-height: 100%;
+  border-radius: var(--r-xl);
+  border: 1px solid var(--ds-border);
+  box-shadow: var(--shadow-sm);
+  background: var(--ds-surface);
+}
+.msg3-center .chat-shell {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0 !important;
+  max-height: none !important;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  overflow: hidden;
+}
+.msg3-center .chat-head {
+  flex: 0 0 auto;
+  padding: 14px 18px;
+  background: var(--ds-surface);
+  border-bottom: 1px solid var(--ds-border);
+}
+.msg3-center .chat-head h3 {
+  font-size: var(--fs-base);
+  font-weight: 700;
+  color: var(--ds-text);
+  letter-spacing: -.01em;
+}
+.msg3-center .chat-head p {
+  font-size: var(--fs-xs);
+  color: var(--ds-text-muted);
+}
+.msg3-center .chat-stream {
+  flex: 1 1 auto;
+  min-height: 0 !important;
+  overflow-y: auto;
+  padding: 18px;
+  background-color: var(--ds-bg);
+  background-image: radial-gradient(rgba(100, 116, 139, .11) 1px, transparent 1px);
+  background-size: 18px 18px;
+}
+[data-theme="slate"] .msg3-center .chat-stream {
+  background-image: radial-gradient(rgba(148, 163, 184, .09) 1px, transparent 1px);
+}
+.msg3-center .chat-bubble {
+  border-radius: 14px 14px 14px 4px;
+  border: 1px solid var(--ds-border);
+  background: var(--ds-surface);
+  box-shadow: var(--shadow-xs);
+  padding: 10px 13px;
+}
+.msg3-center .chat-row.mine .chat-bubble {
+  border-radius: 14px 14px 4px 14px;
+  background: var(--ds-info-bg);
+  border-color: var(--ds-info-bd);
+}
+.msg3-center .chat-composer {
+  flex: 0 0 auto;
+  padding: 12px 14px;
+  background: var(--ds-surface);
+  border-top: 1px solid var(--ds-border);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.msg3-center .chat-composer .input {
+  min-height: 42px;
+  border-radius: 999px;
+  padding: 8px 16px;
+  background: var(--ds-surface-subtle);
+  border: 1px solid var(--ds-border-strong);
+}
+.msg3-center .chat-composer .btn {
+  border-radius: 999px;
+  min-height: 42px;
+  padding: 0 18px;
+}
+
+/* Sleek Thin Scrollbars on all 3 Panels & Chat Stream */
+.msg3-scroll,
+.msg3-center .chat-stream {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, .28) transparent;
+}
+.msg3-scroll::-webkit-scrollbar,
+.msg3-center .chat-stream::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.msg3-scroll::-webkit-scrollbar-track,
+.msg3-center .chat-stream::-webkit-scrollbar-track {
+  background: transparent;
+}
+.msg3-scroll::-webkit-scrollbar-thumb,
+.msg3-center .chat-stream::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, .26);
+  border-radius: 999px;
+}
+.msg3-scroll::-webkit-scrollbar-thumb:hover,
+.msg3-center .chat-stream::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, .45);
+}
+
+@media (max-width: 780px) {
+  .msg3-shell {
+    height: auto;
+    min-height: calc(100dvh - 190px);
+    max-height: none;
+  }
+  .msg3-center {
+    min-height: calc(100dvh - 210px);
+  }
+}

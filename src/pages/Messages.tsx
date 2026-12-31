@@ -32,7 +32,7 @@ type ChatRow = {
   project_id: string | null
   sender_id: string
   body: string
-  pinned?: boolean
+  is_pinned?: boolean
   attachment_url?: string | null
   attachment_name?: string | null
   created_at: string
@@ -65,7 +65,7 @@ export default function Messages() {
     queryFn: async () => {
       let q = supabase
         .from('chat_messages')
-        .select('id,unit_id,project_id,sender_id,body,pinned,attachment_url,attachment_name,created_at')
+        .select('id,unit_id,project_id,sender_id,body,is_pinned,attachment_url,attachment_name,created_at')
         .eq('unit_id', activeUnit)
         .order('created_at', { ascending: false })
         .limit(80)
@@ -100,7 +100,7 @@ export default function Messages() {
     return selectedProject ? base.filter((t) => t.project_id === selectedProject) : base.slice(0, 15)
   }, [tasks, activeUnit, selectedProject])
 
-  const pinnedMsgs = useMemo(() => roomMsgs.filter((m) => m.pinned), [roomMsgs])
+  const pinnedMsgs = useMemo(() => roomMsgs.filter((m) => m.is_pinned), [roomMsgs])
   const sharedFiles = useMemo(() => roomMsgs.filter((m) => Boolean(m.attachment_url)), [roomMsgs])
 
   function pickChannel(uId: string, pId: string | null) {
