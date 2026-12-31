@@ -996,3 +996,76 @@ body {
   .view-switch button { min-height: 40px; padding: 0 10px; }
   .task-icon-chip { width: 40px; height: 40px; }
 }
+
+/* 3-Clock Summary Strip (Admin SLA · Active Work · Start Delay · Deadline) */
+.clock-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 16px;
+}
+.clock-strip-compact {
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.clock-cell {
+  background: var(--ds-surface);
+  border: 1px solid var(--ds-border);
+  border-radius: var(--r-md);
+  padding: 12px 14px;
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  box-shadow: var(--shadow-xs);
+}
+.clock-strip-compact .clock-cell {
+  background: var(--ds-surface-subtle);
+  padding: 10px 12px;
+  box-shadow: none;
+}
+.clock-cell small {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--ds-text-muted);
+}
+.clock-cell strong {
+  font-size: var(--fs-base);
+  font-weight: 700;
+  color: var(--ds-text);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+.clock-strip-compact .clock-cell strong {
+  font-size: var(--fs-sm);
+}
+.clock-cell span {
+  font-size: var(--fs-xs);
+  color: var(--ds-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.clock-cell.tone-ok {
+  border-color: var(--ds-success-bd);
+  background: var(--ds-success-bg);
+}
+.clock-cell.tone-ok strong { color: var(--ds-success-fg); }
+.clock-cell.tone-warn {
+  border-color: var(--ds-warning-bd);
+  background: var(--ds-warning-bg);
+}
+.clock-cell.tone-warn strong { color: var(--ds-warning-fg); }
+.clock-cell.tone-danger {
+  border-color: var(--ds-danger-bd);
+  background: var(--ds-danger-bg);
+}
+.clock-cell.tone-danger strong { color: var(--ds-danger-fg); }
+
+@media (max-width: 720px) {
+  .clock-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
