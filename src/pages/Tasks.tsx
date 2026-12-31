@@ -25,6 +25,14 @@ function readView():ViewMode{try{const v=localStorage.getItem(VIEW_KEY);if(v==='
 function taskAssigneeText(t:Task){const names=(t.task_assignees||[]).map(a=>a.profiles?.full_name).filter(Boolean) as string[];return names.length?names.join(', '):'Unassigned'}
 function taskInitial(name?:string){return (name||'?').trim().slice(0,1).toUpperCase()}
 
+function taskToneClass(t:Task){
+ if(isOverdue(t))return 'task-tone-overdue'
+ if(t.status==='Completed')return 'task-tone-done'
+ if(t.status==='Review')return 'task-tone-review'
+ if(t.status==='In Progress')return 'task-tone-progress'
+ return 'task-tone-todo'
+}
+
 const defaultTask=()=>({unit_id:'',title:'',description:'',project_id:'',priority:'Normal',assignees:[] as string[],due_date:'',start_date:'',due_time:'',supervisor_id:'',estimated_minutes:60})
 export default function Tasks(){
  const nav=useNavigate(),[params,setParams]=useSearchParams(),{profile}=useAuth(),{data:tasks=[],isLoading,error}=useTasks()
@@ -172,8 +180,9 @@ export default function Tasks(){
     {list.map(t=>{
      const overdue=isOverdue(t)
      const running=timers.some(z=>z.task_id===t.id&&z.state==='running')
-     return <div className={`task-card-pro ${overdue?'card-overdue':''}`} key={t.id}>
+     return <div className={`task-card-pro ${taskToneClass(t)}`} key={t.id}>
       <div className="task-card-pro-head">
+       <span className="task-mini-icon"><ListTodo size={16}/></span>
        <span className="task-no-chip">{t.task_no}</span>
        <Badge value={t.priority}/>
       </div>

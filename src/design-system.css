@@ -1137,3 +1137,76 @@ body {
 [data-theme="slate"] .project-card-pro.proj-tone-hold {
   background: linear-gradient(180deg, rgba(245, 158, 11, .10) 0%, var(--ds-surface) 60%);
 }
+
+/* Matching Premium Tinted Background & Stroke Accents for Tasks Cards + Table */
+.task-card-pro {
+  border-left: 3.5px solid var(--blue);
+  transition: border-color .15s ease, box-shadow .15s ease, transform .15s ease;
+}
+.task-card-pro:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-md);
+}
+.task-mini-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-md);
+  display: grid;
+  place-items: center;
+  background: var(--ds-surface-subtle);
+  color: var(--ds-text-muted);
+  flex: none;
+}
+.task-card-pro.task-tone-progress {
+  border-color: rgba(50, 101, 238, .22);
+  border-left-color: var(--blue);
+  background: linear-gradient(180deg, rgba(50, 101, 238, .05) 0%, var(--ds-surface) 58%);
+}
+.task-tone-progress .task-mini-icon { background: var(--ds-info-bg); color: var(--blue); }
+
+.task-card-pro.task-tone-done {
+  border-color: var(--ds-success-bd);
+  border-left-color: #059669;
+  background: linear-gradient(180deg, rgba(16, 185, 129, .06) 0%, var(--ds-surface) 58%);
+}
+.task-tone-done .task-mini-icon { background: var(--ds-success-bg); color: var(--ds-success-fg); }
+
+.task-card-pro.task-tone-review {
+  border-color: var(--ds-warning-bd);
+  border-left-color: #d97706;
+  background: linear-gradient(180deg, rgba(245, 158, 11, .06) 0%, var(--ds-surface) 58%);
+}
+.task-tone-review .task-mini-icon { background: var(--ds-warning-bg); color: var(--ds-warning-fg); }
+
+.task-card-pro.task-tone-overdue {
+  border-color: var(--ds-danger-bd);
+  border-left-color: #dc2626;
+  background: linear-gradient(180deg, rgba(239, 68, 68, .06) 0%, var(--ds-surface) 58%);
+}
+.task-tone-overdue .task-mini-icon { background: var(--ds-danger-bg); color: var(--ds-danger-fg); }
+
+.task-card-pro.task-tone-todo {
+  border-color: var(--ds-border);
+  border-left-color: #64748b;
+  background: linear-gradient(180deg, rgba(100, 116, 139, .04) 0%, var(--ds-surface) 58%);
+}
+
+[data-theme="slate"] .task-card-pro.task-tone-progress { background: linear-gradient(180deg, rgba(79, 140, 255, .10) 0%, var(--ds-surface) 60%); }
+[data-theme="slate"] .task-card-pro.task-tone-done     { background: linear-gradient(180deg, rgba(16, 185, 129, .10) 0%, var(--ds-surface) 60%); }
+[data-theme="slate"] .task-card-pro.task-tone-review   { background: linear-gradient(180deg, rgba(245, 158, 11, .10) 0%, var(--ds-surface) 60%); }
+[data-theme="slate"] .task-card-pro.task-tone-overdue  { background: linear-gradient(180deg, rgba(239, 68, 68, .12) 0%, var(--ds-surface) 60%); }
+[data-theme="slate"] .task-card-pro.task-tone-todo     { background: linear-gradient(180deg, rgba(148, 163, 184, .08) 0%, var(--ds-surface) 60%); }
+
+/* Premium Table Row Hover Accent */
+.responsive-table tbody tr.click-row {
+  transition: background .14s ease, box-shadow .14s ease;
+}
+.responsive-table tbody tr.click-row:hover {
+  box-shadow: inset 3px 0 0 var(--blue);
+}
+.responsive-table tbody tr:nth-child(even) {
+  background: rgba(15, 23, 42, .012);
+}
+[data-theme="slate"] .responsive-table tbody tr:nth-child(even) {
+  background: rgba(255, 255, 255, .02);
+}
