@@ -1069,3 +1069,71 @@ body {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* ==========================================================================
+   Premium Projects Card View — Subtle Tinted Background & Crisp Stroke Accent
+   ========================================================================== */
+.project-card-pro {
+  border-radius: var(--r-lg);
+  padding: var(--sp-3);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  border: 1px solid var(--ds-border);
+  border-left: 3.5px solid var(--blue);
+  background: linear-gradient(180deg, rgba(50, 101, 238, .035) 0%, var(--ds-surface) 55%);
+  box-shadow: var(--shadow-xs);
+  transition: border-color .15s ease, box-shadow .15s ease, transform .15s ease;
+}
+.project-card-pro:hover {
+  box-shadow: var(--shadow-md);
+  transform: translateY(-1px);
+}
+.project-card-pro.proj-tone-active {
+  border-color: rgba(50, 101, 238, .22);
+  border-left-color: var(--blue);
+  background: linear-gradient(180deg, rgba(50, 101, 238, .05) 0%, var(--ds-surface) 58%);
+}
+.project-card-pro.proj-tone-done {
+  border-color: var(--ds-success-bd);
+  border-left-color: #059669;
+  background: linear-gradient(180deg, rgba(16, 185, 129, .06) 0%, var(--ds-surface) 58%);
+}
+.project-card-pro.proj-tone-hold {
+  border-color: var(--ds-warning-bd);
+  border-left-color: #d97706;
+  background: linear-gradient(180deg, rgba(245, 158, 11, .06) 0%, var(--ds-surface) 58%);
+}
+.project-card-pro.proj-tone-muted {
+  border-color: var(--ds-border);
+  border-left-color: var(--ds-text-muted);
+  background: var(--ds-surface-subtle);
+}
+.proj-folder-mini {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--r-md);
+  display: grid;
+  place-items: center;
+  background: var(--ds-info-bg);
+  color: var(--blue);
+  flex: none;
+}
+.proj-tone-done .proj-folder-mini {
+  background: var(--ds-success-bg);
+  color: var(--ds-success-fg);
+}
+.proj-tone-hold .proj-folder-mini {
+  background: var(--ds-warning-bg);
+  color: var(--ds-warning-fg);
+}
+[data-theme="slate"] .project-card-pro.proj-tone-active {
+  background: linear-gradient(180deg, rgba(79, 140, 255, .10) 0%, var(--ds-surface) 60%);
+}
+[data-theme="slate"] .project-card-pro.proj-tone-done {
+  background: linear-gradient(180deg, rgba(16, 185, 129, .10) 0%, var(--ds-surface) 60%);
+}
+[data-theme="slate"] .project-card-pro.proj-tone-hold {
+  background: linear-gradient(180deg, rgba(245, 158, 11, .10) 0%, var(--ds-surface) 60%);
+}
