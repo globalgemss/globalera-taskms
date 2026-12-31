@@ -8,7 +8,7 @@ export interface IntegrationEnv {
   GEMINI_MODEL?: string
 }
 
-const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash'
+const DEFAULT_GEMINI_MODELS = ['gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-2.5-flash']
 
 function nowIso(): string {
   return new Date().toISOString()
@@ -104,32 +104,41 @@ export async function callGemini(
   if (!env.GEMINI_API_KEY) {
     throw new Error('GEMINI_API_KEY secret is not configured in Cloudflare Worker.')
   }
-  const model = env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: {
-        temperature: 0.3,
-        maxOutputTokens: 1200,
-        ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
-      },
-    }),
-  })
+  const models = env.GEMINI_MODEL ? [env.GEMINI_MODEL, ...DEFAULT_GEMINI_MODELS] : DEFAULT_GEMINI_MODELS
   const ts = nowIso()
-  if (!res.ok) {
+  let lastStatus = 0
+  for (const model of [...new Set(models)]) {
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: {
+          temperature: 0.3,
+          maxOutputTokens: 1200,
+          ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
+        },
+      }),
+    })
+    lastStatus = res.status
+    if (res.status === 404 || res.status === 503) continue
+    if (!res.ok) {
+      await env.DB.prepare(
+        'INSERT INTO taskms_ai_logs (id, org_id, user_id, feature, language, status, created_at) VALUES (?,?,?,?,?,?,?)'
+      ).bind(crypto.randomUUID(), orgId, userId, feature, language, `error_${res.status}`, ts).run()
+      throw new Error(`Gemini API request failed (${res.status})`)
+    }
+    const data = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> }
+    const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || ''
     await env.DB.prepare(
       'INSERT INTO taskms_ai_logs (id, org_id, user_id, feature, language, status, created_at) VALUES (?,?,?,?,?,?,?)'
-    ).bind(crypto.randomUUID(), orgId, userId, feature, language, `error_${res.status}`, ts).run()
-    throw new Error(`Gemini API request failed (${res.status})`)
+    ).bind(crypto.randomUUID(), orgId, userId, feature, language, text ? 'ok' : 'empty', ts).run()
+    if (!text) throw new Error('Gemini returned an empty response')
+    return text
   }
-  const data = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> }
-  const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || ''
   await env.DB.prepare(
     'INSERT INTO taskms_ai_logs (id, org_id, user_id, feature, language, status, created_at) VALUES (?,?,?,?,?,?,?)'
-  ).bind(crypto.randomUUID(), orgId, userId, feature, language, text ? 'ok' : 'empty', ts).run()
-  if (!text) throw new Error('Gemini returned an empty response')
-  return text
+  ).bind(crypto.randomUUID(), orgId, userId, feature, language, `error_${lastStatus}`, ts).run()
+  throw new Error(`Gemini API request failed (${lastStatus})`)
 }
