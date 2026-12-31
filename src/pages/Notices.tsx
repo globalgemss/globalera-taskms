@@ -1,5 +1,5 @@
 import {useMemo,useState} from 'react'
-import {Megaphone,Plus,Eye,EyeOff,Check,CalendarDays,Sparkles,Grid2x2,Table2,Palette,Clock3,Building2,FolderKanban} from 'lucide-react'
+import {Megaphone,Plus,Eye,EyeOff,Check,CalendarDays,Sparkles,Grid2x2,Table2,Palette,Clock3,Building2,FolderKanban,Users,FileText,X} from 'lucide-react'
 import {useQueryClient} from '@tanstack/react-query'
 import {toast} from 'sonner'
 import {useAuth} from '../lib/auth'
@@ -12,6 +12,7 @@ import {dateLabel,todayNP} from '../lib/utils'
 type DisplayStyle='fixed'|'scroll'|'card'|'hidden'
 type ViewMode='cards'|'table'
 type FilterMode='all'|'active'|'scheduled'|'expired'|'hidden'
+type NoticeFocus='overview'|'target'|'schedule'|'style'|'message'
 
 const COLOR_PRESETS=[
  {name:'Royal Blue',bg:'#1d4ed8',fg:'#ffffff'},
@@ -31,6 +32,7 @@ const STYLE_LABELS:Record<DisplayStyle,string>={
 export default function Notices(){
  const{profile}=useAuth(),{unitId,units}=useUnit(),{data:notices=[],isLoading}=useNotices(),{data:users=[]}=useProfiles(),{data:departments=[]}=useDepartments(),{data:projects=[]}=useProjects(),query=useQueryClient()
  const[open,setOpen]=useState(false),[busy,setBusy]=useState(false),[search,setSearch]=useState(''),[view,setView]=useState<ViewMode>('cards'),[filter,setFilter]=useState<FilterMode>('all')
+ const[preview,setPreview]=useState<{notice:any;focus:NoticeFocus}|null>(null)
  const[aiTopic,setAiTopic]=useState(''),[aiBusy,setAiBusy]=useState(false)
  const[form,setForm]=useState({
   unit_id:'',project_id:'',title:'',message:'',priority:'Normal',
@@ -105,55 +107,62 @@ export default function Notices(){
    {isLoading?<Loader/>:!filtered.length?(
     <Empty title="No matching notices" description="Publish a notice with custom colors and scrolling banner."/>
    ):view==='cards'?(
-    <div className="notice-list">
+    <div className="project-grid">
      {filtered.map((n:any)=>{
       const seen=n.notice_reads?.some((r:any)=>r.user_id===profile?.id)
       const st=statusOf(n)
-      const bg=n.bg_color||undefined
-      return <Card key={n.id} className={`notice-card notice-border-${(n.priority||'normal').toLowerCase()}`} style={bg?{borderLeftColor:bg,borderLeftWidth:4}:undefined}>
-       <div className="notice-card-top">
-        <div style={{display:'flex',gap:6,flexWrap:'wrap',alignItems:'center'}}>
-         <Badge value={n.priority}/>
-         <Badge value={st==='active'?'Completed':st==='hidden'?'Slate':st==='expired'?'Overdue':'Pending'}>{STYLE_LABELS[(n.display_style||'card') as DisplayStyle]||'Card Only'}</Badge>
-        </div>
-        <span className="notice-date"><CalendarDays size={13}/> {dateLabel(n.created_at)}</span>
+      const bg=n.bg_color||(n.priority==='Urgent'?'#b91c1c':n.priority==='Important'?'#b45309':'#1d4ed8')
+      const fg=n.text_color||'#ffffff'
+      const tone=st==='hidden'?'proj-tone-muted':n.priority==='Urgent'?'task-tone-overdue':n.priority==='Important'?'proj-tone-hold':'proj-tone-active'
+      return <div key={n.id} className={`project-card-pro ${tone}`} style={{borderLeftColor:bg}}>
+       <div className="task-card-pro-head">
+        <span className="proj-folder-mini" style={{background:bg,color:fg}}><Megaphone size={15}/></span>
+        <Badge value={n.priority}/>
+        <Badge value={st==='active'?'Completed':st==='hidden'?'Slate':st==='expired'?'Overdue':'Pending'}>{STYLE_LABELS[(n.display_style||'card') as DisplayStyle]||'Card'}</Badge>
        </div>
-       {bg&&<div style={{display:'inline-flex',alignItems:'center',gap:6,marginTop:10,padding:'3px 9px',borderRadius:99,background:bg,color:n.text_color||'#fff',fontSize:11,fontWeight:600}}><Megaphone size={11}/> Banner Style</div>}
-       <h3>{n.title}</h3>
-       <p>{n.message}</p>
-       <div className="att-card-meta" style={{marginBottom:8}}>
-        <span><Building2 size={12}/> {unitName(n.unit_id)}</span>
-        <span><Clock3 size={12}/> {n.end_date?`Until ${dateLabel(n.end_date)}${n.end_time?` ${n.end_time}`:''}`:'No end date'}</span>
+       <button type="button" className="task-card-pro-title" onClick={()=>setPreview({notice:n,focus:'overview'})}>{n.title}</button>
+       <div className="task-icon-bar" aria-label="Click any icon to inspect notice details">
+        <button type="button" className="task-icon-chip" title="Message" aria-label="View message" onClick={()=>setPreview({notice:n,focus:'message'})}><FileText size={15}/></button>
+        <button type="button" className="task-icon-chip" title="Audience & Workspace" aria-label="View targeting" onClick={()=>setPreview({notice:n,focus:'target'})}><Users size={15}/></button>
+        <button type="button" className="task-icon-chip" title="Schedule & Time" aria-label="View schedule" onClick={()=>setPreview({notice:n,focus:'schedule'})}><Clock3 size={15}/></button>
+        <button type="button" className="task-icon-chip" title="Color & Motion Style" aria-label="View style" onClick={()=>setPreview({notice:n,focus:'style'})}><Palette size={15}/></button>
+        <button type="button" className="task-icon-chip" style={{marginLeft:'auto'}} title="Full Preview" aria-label="Full notice preview" onClick={()=>setPreview({notice:n,focus:'overview'})}><Eye size={15}/></button>
        </div>
-       <div className="notice-card-actions">
-        <span style={{fontSize:11,textTransform:'capitalize',color:'var(--ds-text-muted)'}}>Audience: {String(n.target_type||'all').replace('_',' ')}</span>
+       <div className="task-card-pro-foot">
+        <small style={{fontSize:12,color:'var(--ds-text-muted)'}}>{n.end_date?`Until ${dateLabel(n.end_date)}`:'No expiry'}</small>
         <div>
          {profile?.role!=='staff'?(
-          <Btn variant="secondary" disabled={busy} style={{minHeight:32,padding:'0 10px',fontSize:12}} onClick={()=>void toggle(n.id,!n.is_active)}>{n.is_active?<EyeOff size={14}/>:<Eye size={14}/>} {n.is_active?'Hide':'Show'}</Btn>
+          <Btn variant="secondary" disabled={busy} style={{minHeight:30,padding:'0 10px',fontSize:12}} onClick={()=>void toggle(n.id,!n.is_active)}>{n.is_active?<EyeOff size={13}/>:<Eye size={13}/>} {n.is_active?'Hide':'Show'}</Btn>
          ):!seen?(
-          <Btn variant="secondary" style={{minHeight:32,padding:'0 10px',fontSize:12}} onClick={()=>void read(n.id)}><Check size={14}/> Mark Read</Btn>
-         ):<span className="read-label"><Check size={14}/> Read</span>}
+          <Btn variant="secondary" style={{minHeight:30,padding:'0 10px',fontSize:12}} onClick={()=>void read(n.id)}><Check size={13}/> Read</Btn>
+         ):<span className="read-label"><Check size={13}/> Read</span>}
         </div>
        </div>
-      </Card>
+      </div>
      })}
     </div>
    ):(
     <div className="responsive-table">
      <table>
-      <thead><tr><th className="th-sn">SN</th><th>Notice</th><th>Style</th><th>Workspace</th><th>Priority</th><th>Valid Until</th><th>Status</th><th style={{textAlign:'right'}}>Action</th></tr></thead>
+      <thead><tr><th className="th-sn">SN</th><th>Notice</th><th>Style</th><th>Workspace</th><th>Priority</th><th>Valid Until</th><th>Status</th><th style={{textAlign:'right'}}>Actions</th></tr></thead>
       <tbody>
        {filtered.map((n:any,idx:number)=>{
         const st=statusOf(n)
-        return <tr key={n.id} className="click-row">
+        const bg=n.bg_color||(n.priority==='Urgent'?'#b91c1c':n.priority==='Important'?'#b45309':'#1d4ed8')
+        return <tr key={n.id} className="click-row" onClick={()=>setPreview({notice:n,focus:'overview'})}>
          <td className="td-sn">{idx+1}</td>
-         <td><strong>{n.title}</strong><small>{n.message.slice(0,65)}</small></td>
-         <td><span style={{display:'inline-flex',alignItems:'center',gap:5,fontSize:12}}><span style={{width:10,height:10,borderRadius:3,background:n.bg_color||'#1d4ed8'}}/>{STYLE_LABELS[(n.display_style||'card') as DisplayStyle]||'Card'}</span></td>
+         <td><span className="assignee-chip"><b className="assignee-chip-dot" style={{background:bg,color:n.text_color||'#fff'}}><Megaphone size={11}/></b><span style={{fontSize:13,fontWeight:600,color:'var(--ds-text)'}}>{n.title}</span></span><small>{n.message.slice(0,60)}</small></td>
+         <td>{STYLE_LABELS[(n.display_style||'card') as DisplayStyle]||'Card'}</td>
          <td>{unitName(n.unit_id)}</td>
          <td><Badge value={n.priority}/></td>
-         <td>{n.end_date?dateLabel(n.end_date):'—'}</td>
+         <td style={{fontVariantNumeric:'tabular-nums'}}>{n.end_date?dateLabel(n.end_date):'—'}</td>
          <td><Badge value={st==='active'?'Completed':st==='expired'?'Overdue':st==='scheduled'?'Pending':'Slate'}>{st}</Badge></td>
-         <td style={{textAlign:'right'}}>{profile?.role!=='staff'&&<Btn variant="secondary" disabled={busy} style={{minHeight:30,padding:'0 10px',fontSize:12}} onClick={()=>void toggle(n.id,!n.is_active)}>{n.is_active?'Hide':'Show'}</Btn>}</td>
+         <td onClick={e=>e.stopPropagation()}>
+          <div className="tbl-actions">
+           <button type="button" className="tbl-icon-btn" title="Quick Preview" onClick={()=>setPreview({notice:n,focus:'overview'})}><Eye size={15}/></button>
+           {profile?.role!=='staff'&&<Btn variant="secondary" disabled={busy} style={{minHeight:30,padding:'0 10px',fontSize:12}} onClick={()=>void toggle(n.id,!n.is_active)}>{n.is_active?'Hide':'Show'}</Btn>}
+          </div>
+         </td>
         </tr>
        })}
       </tbody>
@@ -162,6 +171,58 @@ export default function Notices(){
    )}
    <div className="table-bottom">Showing {filtered.length} of {notices.length} notices</div>
   </Card>
+
+  {/* Dedicated Icon-Specific Notice Preview Pop-up */}
+  <Surface
+   open={Boolean(preview)}
+   onOpenChange={v=>{if(!v)setPreview(null)}}
+   size={preview?.focus==='overview'?'form':'compact'}
+   title={preview?(preview.focus==='overview'?preview.notice.title:preview.focus==='message'?'Notice Message':preview.focus==='target'?'Audience & Scope':preview.focus==='schedule'?'Schedule & Time':'Color & Motion Style'):'Notice'}
+   description={preview?`${unitName(preview.notice.unit_id)} · ${preview.notice.priority}`:undefined}
+   footer={preview?<><Btn variant="secondary" type="button" onClick={()=>setPreview(null)}><X size={15}/> Close</Btn></>:undefined}
+  >
+   {preview&&preview.focus==='message'&&<div className="qv-desc">{preview.notice.message}</div>}
+   {preview&&preview.focus==='target'&&(
+    <div className="qv-grid">
+     <div className="qv-cell"><small><Building2 size={13}/> Workspace</small><b>{unitName(preview.notice.unit_id)}</b></div>
+     <div className="qv-cell"><small><Users size={13}/> Audience</small><b style={{textTransform:'capitalize'}}>{String(preview.notice.target_type||'all').replace('_',' ')}</b></div>
+     <div className="qv-cell" style={{gridColumn:'1 / -1'}}><small><FolderKanban size={13}/> Project</small><b>{projects.find(p=>p.id===preview.notice.project_id)?.name||'All Projects in Workspace'}</b></div>
+    </div>
+   )}
+   {preview&&preview.focus==='schedule'&&(
+    <div className="qv-grid">
+     <div className="qv-cell"><small><CalendarDays size={13}/> Start</small><b>{preview.notice.start_date||'Immediate'}{preview.notice.start_time?` · ${preview.notice.start_time}`:''}</b></div>
+     <div className="qv-cell"><small><Clock3 size={13}/> End</small><b>{preview.notice.end_date||'No expiry'}{preview.notice.end_time?` · ${preview.notice.end_time}`:''}</b></div>
+     <div className="qv-cell" style={{gridColumn:'1 / -1'}}><small>Current Status</small><b><Badge value={statusOf(preview.notice)==='active'?'Completed':statusOf(preview.notice)==='expired'?'Overdue':'Pending'}>{statusOf(preview.notice)}</Badge></b></div>
+    </div>
+   )}
+   {preview&&preview.focus==='style'&&(
+    <div className="form-stack">
+     <div className="qv-grid" style={{gridTemplateColumns:'1fr 1fr',marginBottom:0}}>
+      <div className="qv-cell"><small><Palette size={13}/> Background</small><b className="mono">{preview.notice.bg_color||'Default'}</b></div>
+      <div className="qv-cell"><small>Text Color</small><b className="mono">{preview.notice.text_color||'#ffffff'}</b></div>
+      <div className="qv-cell" style={{gridColumn:'1 / -1'}}><small>Display Motion</small><b>{STYLE_LABELS[(preview.notice.display_style||'card') as DisplayStyle]||'Card Only'}</b></div>
+     </div>
+     <div className="global-notice-banner" style={{background:preview.notice.bg_color||'#1d4ed8',color:preview.notice.text_color||'#fff',borderRadius:10}}>
+      <Megaphone size={14}/><span><strong>{preview.notice.title}</strong> — {preview.notice.message}</span>
+     </div>
+    </div>
+   )}
+   {preview&&preview.focus==='overview'&&(
+    <div className="form-stack">
+     <div className="global-notice-banner" style={{background:preview.notice.bg_color||'#1d4ed8',color:preview.notice.text_color||'#fff',borderRadius:10}}>
+      <Megaphone size={14}/><span><strong>{preview.notice.title}</strong></span>
+     </div>
+     <div className="qv-desc">{preview.notice.message}</div>
+     <div className="qv-grid" style={{marginBottom:0}}>
+      <div className="qv-cell"><small><Building2 size={13}/> Workspace</small><b>{unitName(preview.notice.unit_id)}</b></div>
+      <div className="qv-cell"><small><Users size={13}/> Audience</small><b style={{textTransform:'capitalize'}}>{String(preview.notice.target_type||'all').replace('_',' ')}</b></div>
+      <div className="qv-cell"><small><CalendarDays size={13}/> Valid Until</small><b>{preview.notice.end_date?dateLabel(preview.notice.end_date):'No expiry'}</b></div>
+      <div className="qv-cell"><small><Palette size={13}/> Style</small><b>{STYLE_LABELS[(preview.notice.display_style||'card') as DisplayStyle]||'Card Only'}</b></div>
+     </div>
+    </div>
+   )}
+  </Surface>
 
   {/* Live Preview Notice Studio Modal */}
   <Surface
