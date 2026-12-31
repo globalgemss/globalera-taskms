@@ -406,3 +406,57 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .skeleton-block { animation: none; }
 }
+
+/* Minimal, compact sidebar account footer (frees ~100px vertical nav space) */
+.sidebar-bottom {
+  padding: 10px 12px !important;
+  border-top: 1px solid #e7edf5;
+}
+.sidebar-account-minimal {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 4px;
+  background: transparent;
+  border-radius: 10px;
+  min-width: 0;
+}
+.sidebar-account-minimal .avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 9px;
+  font-size: 12px;
+  flex: none;
+  background: linear-gradient(135deg, #f2c87e, #d59b4a);
+  color: #5b3813;
+}
+.sidebar-account-minimal .sidebar-user b {
+  font-size: 13px;
+  color: #1e324d;
+  line-height: 1.25;
+}
+.sidebar-account-minimal .sidebar-user span {
+  font-size: 11px;
+  color: #5b6e87;
+  margin-top: 2px;
+}
+.sidebar-logout-icon {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #5b6e87;
+  display: grid;
+  place-items: center;
+  transition: background .15s, color .15s;
+}
+.sidebar-logout-icon:hover {
+  background: #fff0f2;
+  color: #c5303c;
+}
+.shell-collapsed .sidebar-account-minimal {
+  flex-direction: column;
+  gap: 8px;
+}
