@@ -1740,3 +1740,95 @@ body {
 [data-theme="slate"] .user-card-pro.user-tone-admin   { background: linear-gradient(180deg, rgba(79, 140, 255, .10) 0%, var(--ds-surface) 60%) !important; }
 [data-theme="slate"] .user-card-pro.user-tone-manager { background: linear-gradient(180deg, rgba(245, 158, 11, .10) 0%, var(--ds-surface) 60%) !important; }
 [data-theme="slate"] .user-card-pro.user-tone-staff   { background: linear-gradient(180deg, rgba(16, 185, 129, .10) 0%, var(--ds-surface) 60%) !important; }
+
+/* ==========================================================================
+   Premium Attendance & Time Tracking Layouts
+   ========================================================================== */
+.att-hero-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 18px 20px;
+  margin-bottom: 16px;
+  border-left: 4px solid var(--blue);
+}
+.att-hero-info {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.att-hero-info > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.att-hero-info strong {
+  font-size: var(--fs-base);
+  font-weight: 700;
+  color: var(--ds-text);
+}
+.att-hero-info small {
+  font-size: var(--fs-xs);
+  color: var(--ds-text-muted);
+}
+.att-hero-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.att-live-dot {
+  background: var(--ds-success-bg) !important;
+  color: var(--ds-success-fg) !important;
+}
+.att-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.att-leave-form {
+  display: grid;
+  gap: 12px;
+}
+.att-leave-row3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.att-card-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 10px;
+}
+.att-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: var(--fs-xs);
+  color: var(--ds-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.att-card-meta span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.time-card-clock {
+  font-size: 22px;
+  font-weight: 800;
+  color: var(--ds-text);
+  letter-spacing: -.01em;
+}
+.kpi-accent-blue { border-left: 3.5px solid var(--blue) !important; }
+.kpi-accent-green { border-left: 3.5px solid #059669 !important; }
+.kpi-accent-amber { border-left: 3.5px solid #d97706 !important; }
+
+@media (max-width: 1024px) {
+  .att-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 640px) {
+  .att-leave-row3 { grid-template-columns: 1fr; }
+}
