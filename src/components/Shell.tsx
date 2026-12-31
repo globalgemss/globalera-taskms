@@ -82,7 +82,7 @@ export function Shell({children}:{children:ReactNode}){
   catch(e){if(prev)query.setQueryData(['notifications'],prev);toast.error((e as Error).message)}
  }
  const renderItem=(m:NavItem)=>(
-  <NavLink onClick={()=>setMobile(false)} key={m.url} to={m.url} className={`nav-item ${isGroupMatch(m,pathname)?'nav-active':''}`}>
+  <NavLink onClick={()=>setMobile(false)} key={m.url} to={m.url} title={collapsed?t(m.labelKey):undefined} aria-label={t(m.labelKey)} className={`nav-item ${isGroupMatch(m,pathname)?'nav-active':''}`}>
     <m.icon size={19}/><span>{t(m.labelKey)}</span>
     {m.url==='/messages'&&unreadChat>0&&<b style={{marginLeft:'auto',background:'#e95062',color:'#fff',borderRadius:99,fontSize:10,padding:'2px 7px'}}>{unreadChat>9?'9+':unreadChat}</b>}
   </NavLink>

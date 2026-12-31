@@ -122,8 +122,41 @@ body {
 .app-shell {
   --sidebar-width: 248px;
 }
+.app-shell.shell-collapsed {
+  --sidebar-width: 76px;
+}
+.app-shell.shell-collapsed .sidebar-brand {
+  justify-content: center;
+  padding: 0 var(--sp-2);
+}
+.app-shell.shell-collapsed .sidebar-scroll {
+  padding: var(--sp-3) var(--sp-2);
+  scrollbar-width: none;
+}
+.app-shell.shell-collapsed .sidebar-scroll::-webkit-scrollbar {
+  display: none;
+}
+.app-shell.shell-collapsed .sidebar-group-toggle,
+.app-shell.shell-collapsed .nav-heading {
+  display: none;
+}
+.app-shell.shell-collapsed .nav-item {
+  justify-content: center;
+  padding: var(--sp-2);
+  position: relative;
+}
+.app-shell.shell-collapsed .sidebar-account-minimal {
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+}
+.app-shell.shell-collapsed .sidebar-logout-icon {
+  margin-left: 0;
+}
 .sidebar {
   border-right: 1px solid rgba(255, 255, 255, .06);
+  transition: width .18s ease;
 }
 .sidebar-brand {
   height: 64px;
