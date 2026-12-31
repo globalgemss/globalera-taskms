@@ -5,7 +5,8 @@ import { api, supabase } from '../lib/supabase'
 import { Badge, Btn, Card, Empty, Field, Loader, PageTitle, TextInput } from '../components/UI'
 import { dateLabel, initials, when } from '../lib/utils'
 import { toast } from 'sonner'
-import { KeyRound, LockKeyhole, MessageSquare, ShieldCheck, Sparkles } from 'lucide-react'
+import { KeyRound, LockKeyhole, MessageSquare, Palette, ShieldCheck, Sparkles, Check } from 'lucide-react'
+import { THEMES, useTheme } from '../lib/theme'
 
 export function ActivityLog() {
   const { data = [], isLoading } = useQuery({
@@ -44,6 +45,7 @@ export function ActivityLog() {
 
 export function Settings() {
   const { profile } = useAuth()
+  const { theme, setTheme } = useTheme()
   const qc = useQueryClient()
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
@@ -147,6 +149,37 @@ export function Settings() {
               <Btn type="submit" loading={busy}><ShieldCheck size={16} /> Change Password</Btn>
             </form>
           )}
+        </Card>
+
+        <Card className="settings-card" style={{ gridColumn: '1 / -1' }}>
+          <div className="security-heading">
+            <Palette size={21} />
+            <div>
+              <h3>Material Theme</h3>
+              <p>Choose your preferred workspace appearance. Saved automatically on this device.</p>
+            </div>
+          </div>
+          <div className="theme-card-grid">
+            {THEMES.map((t) => (
+              <button
+                type="button"
+                key={t.id}
+                className={`theme-preview-card ${theme === t.id ? 'active' : ''}`}
+                onClick={() => { setTheme(t.id); toast.success(`Theme switched to ${t.name}`) }}
+              >
+                <div className="theme-preview-band" style={{ background: t.canvas }}>
+                  <span style={{ background: t.surface, borderColor: t.primary }}>
+                    <i style={{ background: t.primary }} />
+                    <em style={{ background: t.primary, opacity: 0.25 }} />
+                  </span>
+                </div>
+                <div className="theme-preview-meta">
+                  <div><strong>{t.name}</strong><small>{t.subtitle}</small></div>
+                  {theme === t.id && <Check size={16} style={{ color: t.primary }} />}
+                </div>
+              </button>
+            ))}
+          </div>
         </Card>
 
         {profile?.role === 'admin' && orgStatus && (
