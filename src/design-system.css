@@ -1210,3 +1210,90 @@ body {
 [data-theme="slate"] .responsive-table tbody tr:nth-child(even) {
   background: rgba(255, 255, 255, .02);
 }
+
+/* Sidebar horizontal scrollbar cleanup & Top-right Account Popover */
+.sidebar-scroll {
+  overflow-x: hidden !important;
+  overflow-y: auto;
+}
+.top-avatar-btn {
+  border: 1px solid var(--ds-border);
+  cursor: pointer;
+  background: linear-gradient(135deg, #f2c87e, #d59b4a);
+  color: #5b3813;
+  font-weight: 800;
+  transition: transform .14s ease, box-shadow .14s ease;
+}
+.top-avatar-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-sm);
+}
+.account-popover {
+  position: absolute;
+  right: 0;
+  top: 48px;
+  z-index: 52;
+  width: 248px;
+  background: var(--ds-surface);
+  border: 1px solid var(--ds-border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-lg);
+  padding: 8px;
+  display: grid;
+  gap: 4px;
+}
+.account-pop-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 8px 10px;
+  border-bottom: 1px solid var(--ds-border);
+  margin-bottom: 4px;
+}
+.account-pop-avatar {
+  background: linear-gradient(135deg, #f2c87e, #d59b4a);
+  color: #5b3813;
+  flex: none;
+}
+.account-pop-meta {
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.account-pop-meta b {
+  font-size: var(--fs-sm);
+  color: var(--ds-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.account-pop-meta span {
+  font-size: var(--fs-xs);
+  color: var(--ds-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.account-pop-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--ds-text-secondary);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  padding: 9px 10px;
+  border-radius: var(--r-md);
+  text-align: left;
+  cursor: pointer;
+}
+.account-pop-item:hover {
+  background: var(--ds-surface-subtle);
+  color: var(--ds-text);
+}
+.account-pop-logout:hover {
+  background: var(--ds-danger-bg);
+  color: var(--ds-danger-fg);
+}

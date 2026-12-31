@@ -48,7 +48,7 @@ function isGroupMatch(item:NavItem,pathname:string){
 
 export function Shell({children}:{children:ReactNode}){
  const{profile}=useAuth(),navigate=useNavigate(),{pathname}=useLocation(),{lang,toggleLang,t}=useI18n()
- const[mobile,setMobile]=useState(false),[collapsed,setCollapsed]=useState(false),[showBell,setShowBell]=useState(false),[showTheme,setShowTheme]=useState(false),[showSearch,setShowSearch]=useState(false)
+ const[mobile,setMobile]=useState(false),[collapsed,setCollapsed]=useState(false),[showBell,setShowBell]=useState(false),[showTheme,setShowTheme]=useState(false),[showSearch,setShowSearch]=useState(false),[showAccount,setShowAccount]=useState(false)
  const[adminOpen,setAdminOpen]=useState(()=>ADMIN_PATHS.has(pathname))
  const query=useQueryClient(),{data:notifications=[]}=useNotifications(),{theme,setTheme}=useTheme()
  useEffect(()=>{if(ADMIN_PATHS.has(pathname))setAdminOpen(true)},[pathname])
@@ -109,20 +109,8 @@ export function Shell({children}:{children:ReactNode}){
       )}
       {profile?.is_super_admin&&<>
         <p className="nav-heading nav-spaced">{t('grp.platform')}</p>
-        <NavLink onClick={()=>setMobile(false)} to="/super-admin" className={({isActive})=>`nav-item ${isActive?'nav-active':''}`}><ShieldCheck size={19}/><span>{t('nav.superAdmin')}</span></NavLink>
+        <NavLink onClick={()=>setMobile(false)} to="/super-admin" title={collapsed?t('nav.superAdmin'):undefined} className={({isActive})=>`nav-item ${isActive?'nav-active':''}`}><ShieldCheck size={19}/><span>{t('nav.superAdmin')}</span></NavLink>
       </>}
-    </div>
-    <div className="sidebar-bottom">
-      <div className="sidebar-account-minimal">
-        <div className="avatar">{initials(profile?.full_name||'User')}</div>
-        <div className="sidebar-user">
-          <b>{profile?.full_name}</b>
-          <span>{profile?.is_super_admin?'Super Admin':role.charAt(0).toUpperCase()+role.slice(1)} · {profile?.user_code}</span>
-        </div>
-        <button type="button" onClick={()=>void logout()} className="sidebar-logout-icon" title={t('top.signOut')} aria-label={t('top.signOut')}>
-          <LogOut size={17}/>
-        </button>
-      </div>
     </div>
   </aside>
   <div className="app-main">
@@ -150,7 +138,23 @@ export function Shell({children}:{children:ReactNode}){
           <button className="icon-button bell-button" aria-label={`${t('top.notifications')}${unread.length?' '+unread.length+' '+t('top.unread'):''}`} onClick={()=>setShowBell(!showBell)}><Bell size={20}/>{unread.length>0&&<i>{unread.length}</i>}</button>
           {showBell&&<><button className="bell-outside" aria-label="Close notifications" onClick={()=>setShowBell(false)}/><div className="notification-popover"><div className="notif-heading"><b>{t('top.notifications')}</b><span>{unread.length} {t('top.unread')}</span></div>{notifications.slice(0,7).length?notifications.slice(0,7).map(n=><button className={`notification-item ${n.read_at?'':'unread'}`} key={n.id} onClick={()=>{void mark(n.id);setShowBell(false);if(n.task_id)navigate(`/tasks/${n.task_id}`)}}><strong>{n.title}</strong><span>{n.body}</span><small>{when(n.created_at)}</small></button>):<p className="notif-empty">{t('top.caughtUp')}</p>}</div></>}
         </div>
-        <div className="top-avatar">{initials(profile?.full_name||'U')}</div>
+        <div className="notification-wrap">
+          <button type="button" className="top-avatar top-avatar-btn" aria-label={profile?.full_name||'Account'} title={profile?.full_name||'Account'} onClick={()=>{setShowAccount(o=>!o);setShowBell(false);setShowTheme(false)}}>{initials(profile?.full_name||'U')}</button>
+          {showAccount&&<>
+            <button className="bell-outside" aria-label="Close account menu" onClick={()=>setShowAccount(false)}/>
+            <div className="account-popover">
+              <div className="account-pop-head">
+                <div className="avatar account-pop-avatar">{initials(profile?.full_name||'U')}</div>
+                <div className="account-pop-meta">
+                  <b>{profile?.full_name}</b>
+                  <span>{profile?.is_super_admin?'Super Admin':role.charAt(0).toUpperCase()+role.slice(1)} · {profile?.user_code}</span>
+                </div>
+              </div>
+              <button type="button" className="account-pop-item" onClick={()=>{setShowAccount(false);navigate('/settings')}}><Settings size={15}/><span>{t('nav.settings')}</span></button>
+              <button type="button" className="account-pop-item account-pop-logout" onClick={()=>{setShowAccount(false);void logout()}}><LogOut size={15}/><span>{t('top.signOut')}</span></button>
+            </div>
+          </>}
+        </div>
       </div>
     </header>
     <main className="main-content"><SectionTabs/>{children}</main>
