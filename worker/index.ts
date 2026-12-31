@@ -1849,6 +1849,26 @@ Messages: ${JSON.stringify(list)}`
       }
       return json({ success: true }, 200, req)
     }
+    case 'send_morning_digest': {
+      managerOnly()
+      const orgId = profile.org_id || 'org-global-era'
+      const phone = safeText(body.phone || profile.phone, 25)
+      if (!phone || !normalizeNepalPhone(phone)) throw new Error('Enter a valid 10-digit Nepal mobile number')
+      const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kathmandu' })
+      const [tasksRes, leaveRes, attRes] = await Promise.all([
+        env.DB.prepare('SELECT status, due_date FROM taskms_tasks WHERE org_id=?').bind(orgId).all<{ status: string; due_date: string | null }>(),
+        env.DB.prepare("SELECT COUNT(*) as c FROM taskms_leave_requests WHERE org_id=? AND status='Pending'").bind(orgId).first<{ c: number }>(),
+        env.DB.prepare('SELECT COUNT(*) as c FROM taskms_attendance WHERE org_id=? AND work_date=?').bind(orgId, today).first<{ c: number }>(),
+      ])
+      const tList = tasksRes.results || []
+      const active = tList.filter((t) => !['Completed', 'Cancelled'].includes(t.status)).length
+      const overdue = tList.filter((t) => !['Completed', 'Cancelled'].includes(t.status) && t.due_date && t.due_date < today).length
+      const pendingLv = leaveRes?.c ?? 0
+      const present = attRes?.c ?? 0
+      const msg = `TaskMS Daily Digest (${today}): ${active} active, ${overdue} overdue, ${pendingLv} pending leave, ${present} checked-in today.`
+      const res = await sendAakashSms(env, orgId, phone, msg, 'morning_digest', myId)
+      return json({ ...res, message: msg }, 200, req)
+    }
     case 'send_test_sms': {
       adminOnly()
       const orgId = profile.org_id || 'org-global-era'

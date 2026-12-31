@@ -1082,3 +1082,101 @@ body {
   .chat-shell { height: 64dvh; }
   .chat-row { max-width: 94%; }
 }
+
+/* Smart @mention Autocomplete Popup */
+.mention-popup {
+  margin: 0 14px;
+  background: var(--surface, #fff);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: 0 12px 30px rgba(15, 25, 45, .14);
+  overflow: hidden;
+  display: grid;
+}
+.mention-popup button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  padding: 9px 13px;
+  text-align: left;
+  color: var(--text);
+  font-size: 13px;
+}
+.mention-popup button:last-child { border-bottom: 0; }
+.mention-popup button:hover { background: var(--active-bg, #eaf3ff); color: var(--blue); }
+.mention-popup small { font-size: 11px; color: var(--muted); }
+
+/* Global Search (Ctrl+K) Command Palette */
+.gsearch-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(12, 22, 40, .52);
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: min(11vh, 90px) 16px 20px;
+}
+.gsearch-box {
+  width: min(600px, 100%);
+  background: var(--surface, #fff);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  box-shadow: 0 30px 90px rgba(0, 0, 0, .28);
+  overflow: hidden;
+}
+.gsearch-input-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+}
+.gsearch-input-row input {
+  flex: 1;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font-size: 15px;
+  color: var(--text);
+  min-height: 36px;
+}
+.gsearch-results {
+  max-height: min(60vh, 440px);
+  overflow-y: auto;
+  padding: 8px;
+  display: grid;
+  gap: 8px;
+}
+.gsearch-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: .09em;
+  color: var(--muted);
+  padding: 6px 10px 4px;
+}
+.gsearch-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 10px 12px;
+  border-radius: 10px;
+  text-align: left;
+  color: var(--text);
+}
+.gsearch-item:hover { background: var(--active-bg, #eaf3ff); }
+.gsearch-item > span { display: grid; gap: 2px; min-width: 0; }
+.gsearch-item strong { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gsearch-item small { font-size: 11px; color: var(--muted); }

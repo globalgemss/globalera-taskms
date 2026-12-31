@@ -5,6 +5,7 @@ import { ListPlus, Paperclip, Pin, PinOff, Reply, Send, Sparkles, X } from 'luci
 import { toast } from 'sonner'
 import { api, supabase, uploadEvidenceFile } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
+import { useProfiles } from '../lib/data'
 import { initials, when } from '../lib/utils'
 import { Btn, Empty, TextInput } from './UI'
 
@@ -46,6 +47,12 @@ export function TeamChat({
   const [sending, setSending] = useState(false)
   const [aiBusy, setAiBusy] = useState(false)
   const [summary, setSummary] = useState('')
+  const { data: allProfiles = [] } = useProfiles()
+  const unitMembers = allProfiles.filter((u) => u.status === 'Active' && u.unit_memberships?.some((m) => m.unit_id === unitId && m.status === 'Active'))
+  const mentionMatch = text.match(/@([A-Za-z0-9_.-]*)$/)
+  const mentionSuggestions = mentionMatch
+    ? unitMembers.filter((m) => m.id !== profile?.id && m.full_name.toLowerCase().includes(mentionMatch[1].toLowerCase())).slice(0, 5)
+    : []
 
   const qKey = ['chat_messages', unitId, projectId || 'workspace']
   const { data: messages = [], isLoading } = useQuery({
@@ -242,6 +249,24 @@ export function TeamChat({
           {attachment && (
             <span><Paperclip size={12} /> {attachment.name} <button type="button" onClick={() => setAttachment(null)} aria-label="Remove file"><X size={12} /></button></span>
           )}
+        </div>
+      )}
+
+      {mentionSuggestions.length > 0 && (
+        <div className="mention-popup" role="listbox" aria-label="Mention suggestions">
+          {mentionSuggestions.map((m) => (
+            <button
+              type="button"
+              key={m.id}
+              onClick={() => {
+                const first = m.full_name.split(' ')[0]
+                setText((prev) => prev.replace(/@([A-Za-z0-9_.-]*)$/, `@${first} `))
+              }}
+            >
+              <strong>@{m.full_name.split(' ')[0]}</strong>
+              <small>{m.full_name} · {m.role}</small>
+            </button>
+          ))}
         </div>
       )}
 
