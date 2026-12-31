@@ -627,6 +627,10 @@ async function handleQuery(req: Request, env: Env): Promise<Response> {
   const unitIds = await getAccessibleUnitIds(env, profile)
 
   // Multi-tenant Organization boundary (always enforce caller's org_id)
+  if (body.table === 'chat_messages') {
+    where.push('(recipient_id IS NULL OR sender_id = ? OR recipient_id = ?)')
+    params.push(profile.id, profile.id)
+  }
   if (['business_units', 'tasks', 'projects', 'notices', 'departments', 'attendance', 'leave_requests', 'profiles', 'chat_messages'].includes(body.table)) {
     if (!isSA || body.table !== 'business_units') {
       where.push('org_id = ?')
@@ -1650,10 +1654,18 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
     case 'send_message': {
       const unitId = await mustUnit(body.unit_id)
       await canView(unitId)
-      const projectId = body.project_id ? String(body.project_id) : null
+      const orgId = profile.org_id || 'org-global-era'
+      const recipientId = body.recipient_id ? String(body.recipient_id) : null
+      if (recipientId) {
+        const rec = await env.DB.prepare('SELECT id, org_id, full_name FROM taskms_profiles WHERE id=?').bind(recipientId).first<{ id: string; org_id: string; full_name: string }>()
+        if (!rec || (rec.org_id || 'org-global-era') !== orgId) {
+          throw new Error('Recipient not found in your organization')
+        }
+      }
+      const projectId = !recipientId && body.project_id ? String(body.project_id) : null
       if (projectId) {
         const proj = await env.DB.prepare('SELECT id, unit_id, org_id FROM taskms_projects WHERE id=?').bind(projectId).first<{ id: string; unit_id: string; org_id: string }>()
-        if (!proj || proj.unit_id !== unitId || (proj.org_id || 'org-global-era') !== (profile.org_id || 'org-global-era')) {
+        if (!proj || proj.unit_id !== unitId || (proj.org_id || 'org-global-era') !== orgId) {
           throw new Error('Project does not belong to this workspace')
         }
       }
@@ -1661,23 +1673,26 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const attachmentUrl = safeText(body.attachment_url, 1000) || null
       if (!msgBody && !attachmentUrl) throw new Error('Message or attachment is required')
       if (attachmentUrl && !isSafeUrl(attachmentUrl)) throw new Error('Invalid attachment link')
-      const orgId = profile.org_id || 'org-global-era'
       const id = crypto.randomUUID()
       await env.DB.prepare(
-        'INSERT INTO taskms_chat_messages (id, org_id, unit_id, project_id, sender_id, body, attachment_url, attachment_name, reply_to_id, is_pinned, created_at) VALUES (?,?,?,?,?,?,?,?,?,0,?)'
-      ).bind(id, orgId, unitId, projectId, myId, msgBody || 'Shared an attachment', attachmentUrl, safeText(body.attachment_name, 160) || null, body.reply_to_id ? String(body.reply_to_id) : null, ts).run()
+        'INSERT INTO taskms_chat_messages (id, org_id, unit_id, project_id, sender_id, recipient_id, body, attachment_url, attachment_name, reply_to_id, is_pinned, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,0,?)'
+      ).bind(id, orgId, unitId, projectId, myId, recipientId, msgBody || 'Shared an attachment', attachmentUrl, safeText(body.attachment_name, 160) || null, body.reply_to_id ? String(body.reply_to_id) : null, ts).run()
 
-      // Auto @mention notifications inside the same workspace
-      const mentions = msgBody.match(/@([A-Za-z0-9_.-]{2,30})/g) || []
-      if (mentions.length) {
-        const members = await env.DB.prepare(
-          "SELECT p.id, p.full_name FROM taskms_profiles p JOIN taskms_unit_memberships m ON m.user_id = p.id WHERE m.unit_id=? AND m.status='Active' AND p.org_id=?"
-        ).bind(unitId, orgId).all<{ id: string; full_name: string }>()
-        const mentionedIds = (members.results || [])
-          .filter((m) => m.id !== myId && mentions.some((tag) => m.full_name.toLowerCase().includes(tag.slice(1).toLowerCase())))
-          .map((m) => m.id)
-        if (mentionedIds.length) {
-          await notifyUsers(env, mentionedIds, `Mentioned by ${profile.full_name}`, msgBody.slice(0, 120))
+      if (recipientId && recipientId !== myId) {
+        await notifyUsers(env, [recipientId], `Direct message from ${profile.full_name}`, (msgBody || 'Sent an attachment').slice(0, 120))
+      } else {
+        // Auto @mention notifications inside the same workspace
+        const mentions = msgBody.match(/@([A-Za-z0-9_.-]{2,30})/g) || []
+        if (mentions.length) {
+          const members = await env.DB.prepare(
+            "SELECT p.id, p.full_name FROM taskms_profiles p JOIN taskms_unit_memberships m ON m.user_id = p.id WHERE m.unit_id=? AND m.status='Active' AND p.org_id=?"
+          ).bind(unitId, orgId).all<{ id: string; full_name: string }>()
+          const mentionedIds = (members.results || [])
+            .filter((m) => m.id !== myId && mentions.some((tag) => m.full_name.toLowerCase().includes(tag.slice(1).toLowerCase())))
+            .map((m) => m.id)
+          if (mentionedIds.length) {
+            await notifyUsers(env, mentionedIds, `Mentioned by ${profile.full_name}`, msgBody.slice(0, 120))
+          }
         }
       }
       return json({ message: { id, created_at: ts } }, 200, req)
@@ -1696,8 +1711,8 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const projectId = body.project_id ? String(body.project_id) : null
       const orgId = profile.org_id || 'org-global-era'
       const msgs = projectId
-        ? await env.DB.prepare('SELECT p.full_name, m.body, m.created_at FROM taskms_chat_messages m LEFT JOIN taskms_profiles p ON p.id=m.sender_id WHERE m.org_id=? AND m.unit_id=? AND m.project_id=? ORDER BY m.created_at DESC LIMIT 60').bind(orgId, unitId, projectId).all()
-        : await env.DB.prepare('SELECT p.full_name, m.body, m.created_at FROM taskms_chat_messages m LEFT JOIN taskms_profiles p ON p.id=m.sender_id WHERE m.org_id=? AND m.unit_id=? AND m.project_id IS NULL ORDER BY m.created_at DESC LIMIT 60').bind(orgId, unitId).all()
+        ? await env.DB.prepare('SELECT p.full_name, m.body, m.created_at FROM taskms_chat_messages m LEFT JOIN taskms_profiles p ON p.id=m.sender_id WHERE m.org_id=? AND m.unit_id=? AND m.project_id=? AND m.recipient_id IS NULL ORDER BY m.created_at DESC LIMIT 60').bind(orgId, unitId, projectId).all()
+        : await env.DB.prepare('SELECT p.full_name, m.body, m.created_at FROM taskms_chat_messages m LEFT JOIN taskms_profiles p ON p.id=m.sender_id WHERE m.org_id=? AND m.unit_id=? AND m.project_id IS NULL AND m.recipient_id IS NULL ORDER BY m.created_at DESC LIMIT 60').bind(orgId, unitId).all()
       const list = (msgs.results || []).reverse()
       if (!list.length) return json({ summary: 'No messages to summarize yet.' }, 200, req)
       const lang = body.language === 'en' ? 'English' : 'Nepali (Devanagari)'

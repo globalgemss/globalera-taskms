@@ -14,6 +14,7 @@ type ChatMsg = {
   unit_id: string
   project_id: string | null
   sender_id: string
+  recipient_id?: string | null
   body: string
   attachment_url: string | null
   attachment_name: string | null
@@ -26,11 +27,13 @@ type ChatMsg = {
 export function TeamChat({
   unitId,
   projectId = null,
+  recipientId = null,
   title,
   subtitle,
 }: {
   unitId: string
   projectId?: string | null
+  recipientId?: string | null
   title: string
   subtitle?: string
 }) {
@@ -54,12 +57,27 @@ export function TeamChat({
     ? unitMembers.filter((m) => m.id !== profile?.id && m.full_name.toLowerCase().includes(mentionMatch[1].toLowerCase())).slice(0, 5)
     : []
 
-  const qKey = ['chat_messages', unitId, projectId || 'workspace']
+  const qKey = ['chat_messages', unitId, projectId || 'workspace', recipientId || 'room']
   const { data: messages = [], isLoading } = useQuery({
     queryKey: qKey,
     enabled: Boolean(unitId),
     refetchInterval: 15_000,
     queryFn: async () => {
+      if (recipientId) {
+        const { data, error } = await supabase
+          .from('chat_messages')
+          .select('*,profiles(full_name,user_code,role)')
+          .order('created_at', { ascending: true })
+          .limit(200)
+        if (error) throw error
+        const me = profile?.id
+        return ((data || []) as ChatMsg[]).filter(
+          (m) =>
+            m.recipient_id &&
+            ((m.sender_id === me && m.recipient_id === recipientId) ||
+              (m.sender_id === recipientId && m.recipient_id === me)),
+        )
+      }
       let q = supabase
         .from('chat_messages')
         .select('*,profiles(full_name,user_code,role)')
@@ -70,7 +88,7 @@ export function TeamChat({
       else q = q.is('project_id', null)
       const { data, error } = await q
       if (error) throw error
-      return (data || []) as ChatMsg[]
+      return ((data || []) as ChatMsg[]).filter((m) => !m.recipient_id)
     },
   })
 
@@ -80,12 +98,12 @@ export function TeamChat({
       try {
         const key = 'taskms_chat_seen_v1'
         const map = JSON.parse(localStorage.getItem(key) || '{}') as Record<string, string>
-        map[`${unitId}:${projectId || 'ws'}`] = messages[messages.length - 1].created_at
+        map[recipientId ? `dm:${recipientId}` : `${unitId}:${projectId || 'ws'}`] = messages[messages.length - 1].created_at
         map['__global__'] = new Date().toISOString()
         localStorage.setItem(key, JSON.stringify(map))
       } catch { /* ignore */ }
     }
-  }, [messages.length, unitId, projectId])
+  }, [messages.length, unitId, projectId, recipientId])
 
   const pinned = messages.filter((m) => m.is_pinned)
 
@@ -96,7 +114,8 @@ export function TeamChat({
     try {
       await api('send_message', {
         unit_id: unitId,
-        project_id: projectId,
+        project_id: recipientId ? null : projectId,
+        recipient_id: recipientId || null,
         body: text.trim(),
         attachment_url: attachment?.url || null,
         attachment_name: attachment?.name || null,

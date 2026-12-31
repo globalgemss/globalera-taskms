@@ -1688,3 +1688,30 @@ body {
     min-height: calc(100dvh - 210px);
   }
 }
+
+/* Updated 3-Panel Order: LEFT Contacts/Rooms · CENTER Chat · RIGHT Workflow */
+.msg3-with-right {
+  grid-template-columns: 272px minmax(0, 1fr) 280px;
+}
+.msg3-no-right {
+  grid-template-columns: 272px minmax(0, 1fr);
+}
+@media (max-width: 1180px) {
+  .msg3-with-right {
+    grid-template-columns: 256px minmax(0, 1fr);
+  }
+  .msg3-right {
+    display: none;
+  }
+}
+@media (max-width: 780px) {
+  .msg3-with-right,
+  .msg3-no-right {
+    grid-template-columns: 1fr;
+  }
+  .msg3-mobile-list .msg3-center { display: none; }
+  .msg3-mobile-list .msg3-left { display: flex; }
+  .msg3-mobile-chat .msg3-left { display: none; }
+  .msg3-mobile-chat .msg3-center { display: flex; }
+  .msg3-mobile-chat .msg3-mobile-back { display: inline-flex; }
+}
