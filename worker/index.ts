@@ -107,6 +107,7 @@ const TABLE_MAP: Record<string, string> = {
   work_achievements: 'taskms_work_achievements',
   attendance: 'taskms_attendance',
   leave_requests: 'taskms_leave_requests',
+  chat_messages: 'taskms_chat_messages',
 }
 
 const ALLOWED_BOOL_COLS = new Set(['is_active', 'is_done', 'is_pinned', 'active', 'is_super_admin', 'sms_enabled', 'sms_on_leave', 'sms_on_urgent_task', 'ai_enabled'])
@@ -626,7 +627,7 @@ async function handleQuery(req: Request, env: Env): Promise<Response> {
   const unitIds = await getAccessibleUnitIds(env, profile)
 
   // Multi-tenant Organization boundary (always enforce caller's org_id)
-  if (['business_units', 'tasks', 'projects', 'notices', 'departments', 'attendance', 'leave_requests', 'profiles'].includes(body.table)) {
+  if (['business_units', 'tasks', 'projects', 'notices', 'departments', 'attendance', 'leave_requests', 'profiles', 'chat_messages'].includes(body.table)) {
     if (!isSA || body.table !== 'business_units') {
       where.push('org_id = ?')
       params.push(myOrgId)
@@ -657,7 +658,7 @@ async function handleQuery(req: Request, env: Env): Promise<Response> {
       where.push(`id IN (${marks})`)
       params.push(...unitIds)
     } else if (
-      ['tasks', 'projects', 'notices', 'departments', 'recurring_rules', 'task_timers', 'work_plans', 'work_holidays', 'working_calendars', 'task_elapsed_clocks', 'staff_break_intervals', 'work_achievements', 'attendance', 'leave_requests'].includes(body.table)
+      ['tasks', 'projects', 'notices', 'departments', 'recurring_rules', 'task_timers', 'work_plans', 'work_holidays', 'working_calendars', 'task_elapsed_clocks', 'staff_break_intervals', 'work_achievements', 'attendance', 'leave_requests', 'chat_messages'].includes(body.table)
     ) {
       if (!needUnits()) return json({ data: [], total: 0 }, 200, req)
       where.push(`unit_id IN (${marks})`)
@@ -863,6 +864,11 @@ async function handleQuery(req: Request, env: Env): Promise<Response> {
     const profs = await selectByIds(env, 'taskms_profiles', 'id', userIds, 'id, full_name, user_code')
     const pMap = new Map(profs.map((p) => [String(p.id), { full_name: p.full_name, user_code: p.user_code }]))
     rows = rows.map((r) => ({ ...r, profiles: pMap.get(String(r.user_id)) || null }))
+  } else if (body.table === 'chat_messages' && rows.length && sel.includes('profiles')) {
+    const senderIds = uniqueIds(rows.map((r) => r.sender_id))
+    const profs = await selectByIds(env, 'taskms_profiles', 'id', senderIds, 'id, full_name, user_code, role')
+    const pMap = new Map(profs.map((p) => [String(p.id), { full_name: p.full_name, user_code: p.user_code, role: p.role }]))
+    rows = rows.map((r) => ({ ...r, profiles: pMap.get(String(r.sender_id)) || null }))
   }
 
   return json({ data: rows, ...(total !== undefined ? { total } : {}) }, 200, req)
@@ -1639,6 +1645,66 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       }
       await addAudit(env, myId, `LEAVE_${decision.toUpperCase()}`, 'leave', id, { remarks })
       return json({ success: true }, 200, req)
+    }
+    // ========== TEAM COMMUNICATION (WORKSPACE & PROJECT CHAT) ==========
+    case 'send_message': {
+      const unitId = await mustUnit(body.unit_id)
+      await canView(unitId)
+      const projectId = body.project_id ? String(body.project_id) : null
+      if (projectId) {
+        const proj = await env.DB.prepare('SELECT id, unit_id, org_id FROM taskms_projects WHERE id=?').bind(projectId).first<{ id: string; unit_id: string; org_id: string }>()
+        if (!proj || proj.unit_id !== unitId || (proj.org_id || 'org-global-era') !== (profile.org_id || 'org-global-era')) {
+          throw new Error('Project does not belong to this workspace')
+        }
+      }
+      const msgBody = safeText(body.body, 3000)
+      const attachmentUrl = safeText(body.attachment_url, 1000) || null
+      if (!msgBody && !attachmentUrl) throw new Error('Message or attachment is required')
+      if (attachmentUrl && !isSafeUrl(attachmentUrl)) throw new Error('Invalid attachment link')
+      const orgId = profile.org_id || 'org-global-era'
+      const id = crypto.randomUUID()
+      await env.DB.prepare(
+        'INSERT INTO taskms_chat_messages (id, org_id, unit_id, project_id, sender_id, body, attachment_url, attachment_name, reply_to_id, is_pinned, created_at) VALUES (?,?,?,?,?,?,?,?,?,0,?)'
+      ).bind(id, orgId, unitId, projectId, myId, msgBody || 'Shared an attachment', attachmentUrl, safeText(body.attachment_name, 160) || null, body.reply_to_id ? String(body.reply_to_id) : null, ts).run()
+
+      // Auto @mention notifications inside the same workspace
+      const mentions = msgBody.match(/@([A-Za-z0-9_.-]{2,30})/g) || []
+      if (mentions.length) {
+        const members = await env.DB.prepare(
+          "SELECT p.id, p.full_name FROM taskms_profiles p JOIN taskms_unit_memberships m ON m.user_id = p.id WHERE m.unit_id=? AND m.status='Active' AND p.org_id=?"
+        ).bind(unitId, orgId).all<{ id: string; full_name: string }>()
+        const mentionedIds = (members.results || [])
+          .filter((m) => m.id !== myId && mentions.some((tag) => m.full_name.toLowerCase().includes(tag.slice(1).toLowerCase())))
+          .map((m) => m.id)
+        if (mentionedIds.length) {
+          await notifyUsers(env, mentionedIds, `Mentioned by ${profile.full_name}`, msgBody.slice(0, 120))
+        }
+      }
+      return json({ message: { id, created_at: ts } }, 200, req)
+    }
+    case 'pin_message': {
+      const id = String(body.message_id || '')
+      const msg = await env.DB.prepare('SELECT id, unit_id, org_id FROM taskms_chat_messages WHERE id=?').bind(id).first<{ id: string; unit_id: string; org_id: string }>()
+      if (!msg || (msg.org_id || 'org-global-era') !== (profile.org_id || 'org-global-era')) throw new Error('Message not found')
+      await canManage(msg.unit_id)
+      await env.DB.prepare('UPDATE taskms_chat_messages SET is_pinned=? WHERE id=?').bind(body.is_pinned ? 1 : 0, id).run()
+      return json({ success: true }, 200, req)
+    }
+    case 'ai_summarize_chat': {
+      const unitId = await mustUnit(body.unit_id)
+      await canView(unitId)
+      const projectId = body.project_id ? String(body.project_id) : null
+      const orgId = profile.org_id || 'org-global-era'
+      const msgs = projectId
+        ? await env.DB.prepare('SELECT p.full_name, m.body, m.created_at FROM taskms_chat_messages m LEFT JOIN taskms_profiles p ON p.id=m.sender_id WHERE m.org_id=? AND m.unit_id=? AND m.project_id=? ORDER BY m.created_at DESC LIMIT 60').bind(orgId, unitId, projectId).all()
+        : await env.DB.prepare('SELECT p.full_name, m.body, m.created_at FROM taskms_chat_messages m LEFT JOIN taskms_profiles p ON p.id=m.sender_id WHERE m.org_id=? AND m.unit_id=? AND m.project_id IS NULL ORDER BY m.created_at DESC LIMIT 60').bind(orgId, unitId).all()
+      const list = (msgs.results || []).reverse()
+      if (!list.length) return json({ summary: 'No messages to summarize yet.' }, 200, req)
+      const lang = body.language === 'en' ? 'English' : 'Nepali (Devanagari)'
+      const prompt = `Summarize this internal team chat discussion in ${lang} in 3–5 concise bullet points: key decisions made, blockers/questions, and clear action items.
+Messages: ${JSON.stringify(list)}`
+      const summary = await callGemini(env, orgId, myId, 'summarize_chat', prompt, body.language === 'en' ? 'en' : 'ne', false)
+      return json({ summary }, 200, req)
     }
     case 'mark_notification_read': {
       await env.DB.prepare('UPDATE taskms_notifications SET read_at=? WHERE id=? AND user_id=?').bind(ts, String(body.notification_id), myId).run()

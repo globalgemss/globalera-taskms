@@ -17,6 +17,7 @@ const Calendar = lazy(() => import('./pages/Calendar'))
 const Recurring = lazy(() => import('./pages/Recurring'))
 const TimeTracking = lazy(() => import('./pages/TimeTracking'))
 const Attendance = lazy(() => import('./pages/Attendance'))
+const Messages = lazy(() => import('./pages/Messages'))
 const SuperAdmin = lazy(() => import('./pages/SuperAdmin'))
 const WorkPlanning = lazy(() => import('./pages/WorkPlanning'))
 const HolidayManagement = lazy(() => import('./pages/HolidayManagement'))
@@ -56,6 +57,7 @@ function RoutesImpl() {
       <Route path="/holidays" element={<Protected roles={['admin']}><HolidayManagement /></Protected>} />
       <Route path="/time" element={<Protected><TimeTracking /></Protected>} />
       <Route path="/attendance" element={<Protected><Attendance /></Protected>} />
+      <Route path="/messages" element={<Protected><Messages /></Protected>} />
       <Route path="/super-admin" element={<Protected roles={['admin']}><SuperAdmin /></Protected>} />
       <Route path="/recurring" element={<Protected roles={['admin']}><Recurring /></Protected>} />
       <Route path="/projects" element={<Protected><Projects /></Protected>} />

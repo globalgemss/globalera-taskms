@@ -1,6 +1,6 @@
 import {useEffect,useState,type ReactNode} from 'react'
 import {NavLink,useNavigate} from 'react-router-dom'
-import {LayoutDashboard,ListTodo,Users,FolderKanban,CalendarClock,Megaphone,BarChart3,History,Settings,Bell,Menu,X,Plus,CheckCheck,LogOut,UserRound,PanelLeftClose,Building2,CalendarDays,Repeat2,Timer,CalendarRange,CalendarOff,Fingerprint,ShieldCheck,Palette,Check} from 'lucide-react'
+import {LayoutDashboard,ListTodo,Users,FolderKanban,CalendarClock,Megaphone,BarChart3,History,Settings,Bell,Menu,X,Plus,CheckCheck,LogOut,UserRound,PanelLeftClose,Building2,CalendarDays,Repeat2,Timer,CalendarRange,CalendarOff,Fingerprint,ShieldCheck,Palette,Check,MessageSquare} from 'lucide-react'
 import {todayBsLabel} from '../lib/nepaliDate'
 import {THEMES,useTheme} from '../lib/theme'
 import {useQueryClient} from '@tanstack/react-query'
@@ -18,6 +18,7 @@ const menu=[
  {url:'/time',label:'Time Tracking',icon:Timer,roles:['admin','manager','staff']},
  {url:'/attendance',label:'Attendance & Leave',icon:Fingerprint,roles:['admin','manager','staff']},
  {url:'/projects',label:'Projects',icon:FolderKanban,roles:['admin','manager','staff']},
+ {url:'/messages',label:'Messages',icon:MessageSquare,roles:['admin','manager','staff']},
  {url:'/calendar',label:'Calendar',icon:CalendarDays,roles:['admin','manager','staff']},
  {url:'/followups',label:'Follow-ups',icon:CalendarClock,roles:['admin','manager','staff']},
  {url:'/notices',label:'Notices',icon:Megaphone,roles:['admin','manager','staff']},
