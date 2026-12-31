@@ -110,3 +110,281 @@
 .v33-drag-handle{display:inline-flex;align-items:center;justify-content:center;cursor:grab;border:0;color:#8aa0bc;background:#f3f7fc;border-radius:7px;min-width:30px;min-height:30px;padding:5px;touch-action:none;user-select:none;-webkit-user-select:none}
 .v33-drag-handle:active{cursor:grabbing;background:#deecff}
 @media (pointer:coarse){.v33-mobile-move{display:flex;align-items:center;gap:8px;margin-top:12px;color:#317dbb;font-size:11px;font-weight:800}.v33-mobile-move select{background:#eaf3ff;border:1px solid #cce3fb;border-radius:8px;padding:7px;flex:1;min-width:0;color:#237ac3;font-size:11px}.v33-drag-handle{display:inline-flex!important}}
+
+
+/* ============================================================================
+   10-Gate UI Quality Audit Polish (Typography, WCAG AA Contrast, Mobile Topbar,
+   Touch Targets, Tabular Numerals, Responsive Overflow & Safe Areas)
+   ============================================================================ */
+
+/* Gate 02 & 03 & 10: Semantic tokens, Devanagari font stack, WCAG AA contrast */
+:root {
+  font-family: Inter, "Noto Sans Devanagari", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+  --muted: #52647c;
+  --muted-strong: #43556d;
+  --text-subtle: #5c6f86;
+  --border-subtle: #dde5ef;
+}
+
+.small-muted,
+.page-heading p,
+.section-title p,
+.stat-card small,
+.due-mini,
+.crumb,
+.table-bottom,
+.task-card p,
+.task-card-meta > span,
+.notice-preview p,
+.notice-date,
+.follow-row small,
+.followup-entry p,
+.followup-entry small,
+.followup-text p,
+.followup-text small,
+.user-card p,
+.project-card p,
+.user-card-bottom,
+.project-footer,
+.v3-overview-strip span,
+.v3-time-toolbar p,
+.v3-timer-title p,
+.v3-timer-hint,
+.v3-helper,
+.v32-metrics span,
+.v32-plan-list small,
+.v32-plan-row small,
+.v32-dashboard-band span,
+.v33-task-eyebrow,
+.v33-task-project,
+.v33-task-footer,
+.v33-feed-head p,
+.v33-feed-meta,
+.v33-activity-head p,
+.v33-timeline-top small,
+.v33-timeline-author,
+.v33-updates-stats span,
+.v33-team-summary span,
+.v33-team-top p,
+.auth-help,
+.auth-qr-hint p,
+.pin-note,
+.soft-empty,
+.notif-empty,
+.notification-item span,
+.notification-item small {
+  color: var(--muted);
+}
+
+.sidebar .nav-heading,
+.sidebar-brand .brand-title span,
+.sidebar .sidebar-status,
+.sidebar-account .sidebar-user span {
+  color: #5b6e87;
+}
+
+.sidebar .nav-item {
+  color: #3f526b;
+  min-height: 40px;
+  padding: 8px 13px;
+}
+
+.sidebar-scroll {
+  padding: 14px 12px;
+}
+
+.nav-spaced {
+  margin-top: 18px;
+}
+
+.badge-slate {
+  background: #edf1f6;
+  color: #4b5d73;
+}
+
+.badge-amber {
+  background: #fff4df;
+  color: #8f5713;
+}
+
+.badge-green {
+  background: #e8f8f0;
+  color: #0e7a55;
+}
+
+.badge-red {
+  background: #ffecee;
+  color: #b42d45;
+}
+
+.badge-blue {
+  background: #e9f0ff;
+  color: #2550b8;
+}
+
+/* Gate 02: Minimum legible metadata size + tabular numerals */
+.badge,
+.due-mini,
+.stat-card small,
+.sidebar-brand .brand-title span,
+.nav-heading,
+.table-bottom,
+.user-card-bottom,
+.v3-card-eyebrow > span:first-child,
+.v33-task-eyebrow,
+.v33-task-footer,
+.v33-feed-meta {
+  font-size: 11px;
+}
+
+.stat-value,
+.task-summary strong,
+.v3-metric-grid strong,
+.v32-metrics strong,
+.v32-dashboard-band strong,
+.v33-updates-stats strong,
+.hero-progress strong,
+.detail-progress-head strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.page-heading p {
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+/* Gate 06 & 08: Consistent touch targets (>=44px interactive areas) */
+.icon-button {
+  width: 44px;
+  height: 44px;
+}
+
+.text-link {
+  min-height: 36px;
+  padding: 6px 8px;
+}
+
+.btn,
+.hero-actions button,
+.v3-overview-strip button,
+.v32-dashboard-band button {
+  min-height: 42px;
+}
+
+/* Gate 04 & 07: Clean single-line mobile topbar with zero overflow at 320px–700px */
+body {
+  min-width: 0;
+}
+
+.unit-switcher {
+  height: 44px;
+  min-height: 44px;
+  line-height: normal;
+  padding: 0 10px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 780px) {
+  .topbar {
+    height: 64px;
+    padding: 0 12px;
+    gap: 8px;
+  }
+
+  .topbar-start,
+  .topbar-end {
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .crumb {
+    display: none;
+  }
+
+  .unit-switcher {
+    max-width: min(175px, 46vw);
+    min-width: 0;
+    height: 44px;
+    min-height: 44px;
+    font-size: 13px !important;
+    padding: 0 8px;
+    border-radius: 10px;
+  }
+
+  .top-avatar {
+    width: 34px;
+    height: 34px;
+    font-size: 12px;
+  }
+
+  .main-content {
+    padding: 18px 14px calc(108px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* Touch-friendly controls >= 44px on mobile */
+  .btn,
+  .hero-actions button,
+  .v3-overview-strip button,
+  .v32-dashboard-band button,
+  .view-switch button,
+  .text-link,
+  .v3-timer-actions .btn,
+  .followup-complete,
+  .filter-tabs button,
+  .v33-period-tabs button {
+    min-height: 44px;
+  }
+
+  .view-switch button {
+    padding: 8px 12px;
+  }
+
+  /* Show Live Team Timers strip cleanly on mobile */
+  .v3-overview-strip {
+    display: flex !important;
+    padding: 14px 16px;
+    gap: 10px;
+  }
+
+  .v3-overview-strip > div {
+    min-width: 42%;
+    flex: 1;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+
+  .v3-overview-strip button {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+@media (max-width: 420px) {
+  .topbar {
+    padding: 0 8px;
+  }
+
+  .unit-switcher {
+    max-width: 150px;
+    font-size: 12.5px !important;
+  }
+
+  .top-avatar {
+    display: none;
+  }
+
+  .notification-popover {
+    right: -4px;
+    width: min(304px, calc(100vw - 16px));
+  }
+}
+
+/* Prevent horizontal overflow from any wide element */
+html,
+body {
+  overflow-x: clip;
+  max-width: 100vw;
+}

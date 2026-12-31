@@ -1,6 +1,5 @@
 import {createContext,useContext,useEffect,useState,type ReactNode} from 'react'
-import type {Session} from '@supabase/supabase-js'
-import {supabase} from './supabase'
+import {supabase, type Session} from './supabase'
 import type {Profile} from './types'
 type State={session:Session|null,profile:Profile|null,loading:boolean,refresh:()=>Promise<void>}
 const Ctx=createContext<State>({session:null,profile:null,loading:true,refresh:async()=>{}})
