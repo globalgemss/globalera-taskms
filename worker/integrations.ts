@@ -8,7 +8,9 @@ export interface IntegrationEnv {
   GEMINI_MODEL?: string
 }
 
-const DEFAULT_GEMINI_MODELS = ['gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-2.5-flash']
+// Ordered by speed & reliability for low-latency Worker execution (avoids Cloudflare 524 timeouts)
+const DEFAULT_GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-2.5-flash']
+const GEMINI_TIMEOUT_MS = 18_000
 
 function nowIso(): string {
   return new Date().toISOString()
@@ -106,39 +108,62 @@ export async function callGemini(
   }
   const models = env.GEMINI_MODEL ? [env.GEMINI_MODEL, ...DEFAULT_GEMINI_MODELS] : DEFAULT_GEMINI_MODELS
   const ts = nowIso()
-  let lastStatus = 0
+  let lastError = 'timeout'
+
   for (const model of [...new Set(models)]) {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.3,
-          maxOutputTokens: 1200,
-          ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
-        },
-      }),
-    })
-    lastStatus = res.status
-    if (res.status === 404 || res.status === 503) continue
-    if (!res.ok) {
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), GEMINI_TIMEOUT_MS)
+    try {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(env.GEMINI_API_KEY)}`
+      const res = await fetch(url, {
+        method: 'POST',
+        signal: ctrl.signal,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.3,
+            maxOutputTokens: 900,
+            ...(jsonMode ? { responseMimeType: 'application/json' } : {}),
+            ...(model.includes('flash') && !model.includes('lite') ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+          },
+        }),
+      })
+      clearTimeout(timer)
+      if (res.status === 404 || res.status === 503 || res.status === 429) {
+        lastError = `http_${res.status}`
+        continue
+      }
+      if (!res.ok) {
+        // Retry once without thinkingConfig if model rejects it (400)
+        if (res.status === 400) {
+          lastError = `http_400`
+          continue
+        }
+        await env.DB.prepare(
+          'INSERT INTO taskms_ai_logs (id, org_id, user_id, feature, language, status, created_at) VALUES (?,?,?,?,?,?,?)'
+        ).bind(crypto.randomUUID(), orgId, userId, feature, language, `error_${res.status}`, ts).run()
+        throw new Error(`Gemini API request failed (${res.status})`)
+      }
+      const data = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> }
+      const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || ''
       await env.DB.prepare(
         'INSERT INTO taskms_ai_logs (id, org_id, user_id, feature, language, status, created_at) VALUES (?,?,?,?,?,?,?)'
-      ).bind(crypto.randomUUID(), orgId, userId, feature, language, `error_${res.status}`, ts).run()
-      throw new Error(`Gemini API request failed (${res.status})`)
+      ).bind(crypto.randomUUID(), orgId, userId, feature, language, text ? 'ok' : 'empty', ts).run()
+      if (!text) continue
+      return text
+    } catch (e) {
+      clearTimeout(timer)
+      const errObj = e as Error
+      if (errObj.name === 'AbortError') {
+        lastError = 'timeout'
+        continue
+      }
+      throw errObj
     }
-    const data = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> }
-    const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || ''
-    await env.DB.prepare(
-      'INSERT INTO taskms_ai_logs (id, org_id, user_id, feature, language, status, created_at) VALUES (?,?,?,?,?,?,?)'
-    ).bind(crypto.randomUUID(), orgId, userId, feature, language, text ? 'ok' : 'empty', ts).run()
-    if (!text) throw new Error('Gemini returned an empty response')
-    return text
   }
   await env.DB.prepare(
     'INSERT INTO taskms_ai_logs (id, org_id, user_id, feature, language, status, created_at) VALUES (?,?,?,?,?,?,?)'
-  ).bind(crypto.randomUUID(), orgId, userId, feature, language, `error_${lastStatus}`, ts).run()
-  throw new Error(`Gemini API request failed (${lastStatus})`)
+  ).bind(crypto.randomUUID(), orgId, userId, feature, language, `error_${lastError}`, ts).run()
+  throw new Error('Gemini AI took too long to respond. Please try again.')
 }

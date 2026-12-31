@@ -69,7 +69,16 @@ export function TeamChat({
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [messages.length])
+    if (messages.length && unitId) {
+      try {
+        const key = 'taskms_chat_seen_v1'
+        const map = JSON.parse(localStorage.getItem(key) || '{}') as Record<string, string>
+        map[`${unitId}:${projectId || 'ws'}`] = messages[messages.length - 1].created_at
+        map['__global__'] = new Date().toISOString()
+        localStorage.setItem(key, JSON.stringify(map))
+      } catch { /* ignore */ }
+    }
+  }, [messages.length, unitId, projectId])
 
   const pinned = messages.filter((m) => m.is_pinned)
 
@@ -204,7 +213,15 @@ export function TeamChat({
                       </button>
                     )}
                     {canManage && (
-                      <button type="button" onClick={() => nav('/tasks?new=1')} title="Create Task">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const p = new URLSearchParams({ new: '1', title: m.body.slice(0, 90), desc: m.body, unit: unitId })
+                          if (projectId) p.set('project', projectId)
+                          nav(`/tasks?${p.toString()}`)
+                        }}
+                        title="Create Task from this message"
+                      >
                         <ListPlus size={12} /> Task
                       </button>
                     )}

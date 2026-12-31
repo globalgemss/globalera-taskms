@@ -7,6 +7,7 @@ import {useQueryClient} from '@tanstack/react-query'
 import {useAuth} from '../lib/auth'
 import {useUnit} from '../lib/units'
 import {useNotifications} from '../lib/data'
+import {useQuery} from '@tanstack/react-query'
 import {supabase,api} from '../lib/supabase'
 import {initials,when} from '../lib/utils'
 import {toast} from 'sonner'
@@ -36,6 +37,8 @@ export function Shell({children}:{children:ReactNode}){
  const{profile}=useAuth(),navigate=useNavigate(),[mobile,setMobile]=useState(false),[collapsed,setCollapsed]=useState(false),[showBell,setShowBell]=useState(false),[showTheme,setShowTheme]=useState(false),query=useQueryClient(),{data:notifications=[]}=useNotifications(),{theme,setTheme}=useTheme()
  const {units,unitId,setUnitId}=useUnit()
  const role=profile?.role||'staff',items=menu.filter(m=>m.roles.includes(role)),unread=notifications.filter(n=>!n.read_at)
+ const {data:recentMsgs=[]}=useQuery({queryKey:['chat_unread_probe'],refetchInterval:25_000,enabled:Boolean(profile),queryFn:async()=>{const{data}=await supabase.from('chat_messages').select('id,created_at,sender_id').order('created_at',{ascending:false}).limit(30);return(data||[]) as {id:string;created_at:string;sender_id:string}[]}})
+ const unreadChat=recentMsgs.filter(m=>{if(m.sender_id===profile?.id)return false;try{const seen=JSON.parse(localStorage.getItem('taskms_chat_seen_v1')||'{}').__global__||'';return m.created_at>seen}catch{return false}}).length
  useEffect(()=>{setMobile(false)},[navigate])
  useEffect(()=>{
   const channel=supabase.channel(`taskms-${profile?.id}`).on('postgres_changes',{event:'*',schema:'public',table:'tasks'},()=>{void query.invalidateQueries({queryKey:['tasks']})})
@@ -60,7 +63,7 @@ export function Shell({children}:{children:ReactNode}){
   {mobile&&<button className="sidebar-scrim" aria-label="Close navigation" onClick={()=>setMobile(false)}/>}
   <aside className={`sidebar ${mobile?'sidebar-open':''}`}>
     <div className="sidebar-brand"><div className="brandmark">GE</div><div className="brand-title">{(profile?.organization?.name||'GLOBAL ERA').toUpperCase().slice(0,18)}<span>TASK MANAGEMENT</span></div><button className="icon-button mobile-only" aria-label="Close menu" onClick={()=>setMobile(false)}><X size={21}/></button></div>
-    <div className="sidebar-scroll"><p className="nav-heading">WORKSPACE</p>{items.slice(0,2).map(m=><NavLink onClick={()=>setMobile(false)} key={m.url} to={m.url} className={({isActive})=>`nav-item ${isActive?'nav-active':''}`}><m.icon size={19}/><span>{m.label}</span></NavLink>)}<p className="nav-heading nav-spaced">{role==='staff'?'MY WORK':'MANAGEMENT'}</p>{items.slice(2).map(m=><NavLink onClick={()=>setMobile(false)} key={m.url} to={m.url} className={({isActive})=>`nav-item ${isActive?'nav-active':''}`}><m.icon size={19}/><span>{m.label}</span></NavLink>)}{profile?.is_super_admin&&<><p className="nav-heading nav-spaced">PLATFORM</p><NavLink onClick={()=>setMobile(false)} to="/super-admin" className={({isActive})=>`nav-item ${isActive?'nav-active':''}`}><ShieldCheck size={19}/><span>Super Admin</span></NavLink></>}</div>
+    <div className="sidebar-scroll"><p className="nav-heading">WORKSPACE</p>{items.slice(0,2).map(m=><NavLink onClick={()=>setMobile(false)} key={m.url} to={m.url} className={({isActive})=>`nav-item ${isActive?'nav-active':''}`}><m.icon size={19}/><span>{m.label}</span></NavLink>)}<p className="nav-heading nav-spaced">{role==='staff'?'MY WORK':'MANAGEMENT'}</p>{items.slice(2).map(m=><NavLink onClick={()=>setMobile(false)} key={m.url} to={m.url} className={({isActive})=>`nav-item ${isActive?'nav-active':''}`}><m.icon size={19}/><span>{m.label}</span>{m.url==='/messages'&&unreadChat>0&&<b style={{marginLeft:'auto',background:'#e95062',color:'#fff',borderRadius:99,fontSize:10,padding:'2px 7px'}}>{unreadChat>9?'9+':unreadChat}</b>}</NavLink>)}{profile?.is_super_admin&&<><p className="nav-heading nav-spaced">PLATFORM</p><NavLink onClick={()=>setMobile(false)} to="/super-admin" className={({isActive})=>`nav-item ${isActive?'nav-active':''}`}><ShieldCheck size={19}/><span>Super Admin</span></NavLink></>}</div>
     <div className="sidebar-bottom">
       <div className="sidebar-account-minimal">
         <div className="avatar">{initials(profile?.full_name||'User')}</div>
