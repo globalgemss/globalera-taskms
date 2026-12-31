@@ -38,6 +38,7 @@ export default function Attendance() {
 
   const [busy, setBusy] = useState(false)
   const [search, setSearch] = useState('')
+  const [sectionTab, setSectionTab] = useState<'attendance' | 'leaves'>('attendance')
   const [attView, setAttViewState] = useState<ViewMode>(() => readAttView())
   const [leaveType, setLeaveType] = useState('Casual')
   const [startDate, setStartDate] = useState(today)
@@ -171,8 +172,35 @@ export default function Attendance() {
         </div>
       </Card>
 
-      {/* Main 2-Column Enterprise Layout */}
-      <div className="att-grid">
+      {/* Full-Width Section Tabs: Attendance Records | Leave Requests */}
+      <div className="section-tabs" role="tablist" aria-label="Attendance and Leave tabs" style={{ marginBottom: 14 }}>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={sectionTab === 'attendance'}
+          className={`section-tab ${sectionTab === 'attendance' ? 'section-tab-active' : ''}`}
+          style={{ border: 0, cursor: 'pointer', background: sectionTab === 'attendance' ? undefined : 'transparent' }}
+          onClick={() => setSectionTab('attendance')}
+        >
+          <Fingerprint size={15} />
+          <span>Attendance Records</span>
+          <Badge value={attendance.length > 0 ? 'In Progress' : 'Slate'}>{attendance.length}</Badge>
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={sectionTab === 'leaves'}
+          className={`section-tab ${sectionTab === 'leaves' ? 'section-tab-active' : ''}`}
+          style={{ border: 0, cursor: 'pointer', background: sectionTab === 'leaves' ? undefined : 'transparent' }}
+          onClick={() => setSectionTab('leaves')}
+        >
+          <CalendarOff size={15} />
+          <span>Leave Requests</span>
+          <Badge value={pendingLeaves > 0 ? 'Pending' : 'Completed'}>{leaves.length}</Badge>
+        </button>
+      </div>
+
+      {sectionTab === 'attendance' ? (
         <Card className="list-panel">
           <div className="section-title" style={{ marginBottom: 12 }}>
             <div>
@@ -235,7 +263,7 @@ export default function Attendance() {
           ) : <Empty title="No attendance records yet" description="Check in above to record today's attendance." />}
           <div className="table-bottom">Showing {filteredAtt.length} of {attendance.length} records</div>
         </Card>
-
+      ) : (
         <Card className="list-panel">
           <div className="section-title" style={{ marginBottom: 14 }}>
             <div>
@@ -289,7 +317,7 @@ export default function Attendance() {
             </div>
           ) : <Empty title="No leave requests" description="Submitted leave requests will appear here." />}
         </Card>
-      </div>
+      )}
     </div>
   )
 }
