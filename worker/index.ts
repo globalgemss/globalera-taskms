@@ -1,6 +1,8 @@
 // Global Era TaskMS — Hardened Cloudflare Worker API & Auth Backend (D1 + R2)
 // Tables use isolated `taskms_*` prefix inside shared D1 (`tsm-demo-db`).
 
+import { callGemini, getMonthlySmsUsage, normalizeNepalPhone, sendAakashSms } from './integrations'
+
 export interface Env {
   DB: D1Database
   FILES: R2Bucket
@@ -8,11 +10,16 @@ export interface Env {
   JWT_SECRET?: string
   ACCESS_LINK_SECRET?: string
   TURNSTILE_SECRET_KEY?: string
+  AAKASH_SMS_TOKEN?: string
+  GEMINI_API_KEY?: string
+  GEMINI_MODEL?: string
 }
 
 type Role = 'admin' | 'manager' | 'staff'
 type Profile = {
   id: string
+  org_id?: string
+  is_super_admin?: number | boolean
   user_code: string
   full_name: string
   email: string
@@ -102,7 +109,7 @@ const TABLE_MAP: Record<string, string> = {
   leave_requests: 'taskms_leave_requests',
 }
 
-const ALLOWED_BOOL_COLS = new Set(['is_active', 'is_done', 'is_pinned', 'active'])
+const ALLOWED_BOOL_COLS = new Set(['is_active', 'is_done', 'is_pinned', 'active', 'is_super_admin', 'sms_enabled', 'sms_on_leave', 'sms_on_urgent_task', 'ai_enabled'])
 
 function buildSecurityHeaders(req?: Request): Record<string, string> {
   const headers: Record<string, string> = {
@@ -318,7 +325,12 @@ async function getActor(req: Request, env: Env): Promise<{ profile: Profile; use
   const row = await env.DB.prepare('SELECT * FROM taskms_profiles WHERE id = ?').bind(claims.sub).first<Profile>()
   if (!row || row.status !== 'Active') throw new Error('Account inactive or unauthorized')
   if (claims.iat <= Number(row.token_valid_after || 0)) throw new Error('Session revoked. Please sign in again')
-  return { profile: row, userId: row.id }
+  const orgId = row.org_id || 'org-global-era'
+  if (!Number(row.is_super_admin)) {
+    const org = await env.DB.prepare('SELECT status FROM taskms_organizations WHERE id=?').bind(orgId).first<{ status: string }>()
+    if (org && org.status !== 'Active') throw new Error('Company workspace is suspended. Contact platform support.')
+  }
+  return { profile: { ...row, org_id: orgId }, userId: row.id }
 }
 
 async function nextCode(env: Env, counter: 'user_code' | 'project_no' | 'task_no', prefix: string): Promise<string> {
@@ -488,10 +500,23 @@ async function handleAuth(req: Request, env: Env, sub: string): Promise<Response
   }
   if (sub === 'me' && req.method === 'GET') {
     const { profile } = await getActor(req, env)
-    const dept = profile.department_id
-      ? await env.DB.prepare('SELECT name FROM taskms_departments WHERE id = ?').bind(profile.department_id).first<{ name: string }>()
-      : null
-    return json({ user: { id: profile.id, email: profile.email, role: profile.role }, profile: { ...sanitizeProfile(profile), departments: dept || null } }, 200, req)
+    const orgId = profile.org_id || 'org-global-era'
+    const [dept, org] = await Promise.all([
+      profile.department_id
+        ? env.DB.prepare('SELECT name FROM taskms_departments WHERE id = ?').bind(profile.department_id).first<{ name: string }>()
+        : Promise.resolve(null),
+      env.DB.prepare('SELECT id, code, name, logo_url, plan, status, max_users, sms_monthly_limit, sms_enabled, sms_on_leave, sms_on_urgent_task, ai_enabled FROM taskms_organizations WHERE id=?')
+        .bind(orgId).first<Record<string, unknown>>(),
+    ])
+    return json({
+      user: { id: profile.id, email: profile.email, role: profile.role },
+      profile: {
+        ...sanitizeProfile(profile),
+        is_super_admin: Number(profile.is_super_admin) === 1,
+        departments: dept || null,
+        organization: org ? normalizeRow(org) : null,
+      },
+    }, 200, req)
   }
   if (sub === 'logout' && req.method === 'POST') {
     return json({ success: true }, 200, req, { 'Set-Cookie': buildSessionCookie(req, '', 0) })
@@ -596,7 +621,20 @@ async function handleQuery(req: Request, env: Env): Promise<Response> {
 
   const where: string[] = []
   const params: unknown[] = []
+  const myOrgId = profile.org_id || 'org-global-era'
+  const isSA = Number(profile.is_super_admin) === 1
   const unitIds = await getAccessibleUnitIds(env, profile)
+
+  // Multi-tenant Organization boundary (always enforce caller's org_id)
+  if (['business_units', 'tasks', 'projects', 'notices', 'departments', 'attendance', 'leave_requests', 'profiles'].includes(body.table)) {
+    if (!isSA || body.table !== 'business_units') {
+      where.push('org_id = ?')
+      params.push(myOrgId)
+    } else {
+      where.push('org_id = ?')
+      params.push(myOrgId)
+    }
+  }
 
   // Strict server-side Row Level / Unit Level Ownership scoping for ALL tables
   if (unitIds !== null) {
@@ -898,12 +936,16 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const tempPassword = randHex(8) + 'A!'
       const salt = randHex(18)
       const hash = await pbkdf2Hash(tempPassword, salt)
+      const orgId = profile.org_id || 'org-global-era'
+      const org = await env.DB.prepare('SELECT max_users FROM taskms_organizations WHERE id=?').bind(orgId).first<{ max_users: number }>()
+      const curCount = await env.DB.prepare('SELECT COUNT(*) as c FROM taskms_profiles WHERE org_id=?').bind(orgId).first<{ c: number }>()
+      if (org && (curCount?.c ?? 0) >= org.max_users) throw new Error(`Company user limit reached (${org.max_users}). Contact platform Super Admin to upgrade.`)
       await env.DB.batch([
         env.DB.prepare(
-          `INSERT INTO taskms_profiles (id, user_code, full_name, email, password_hash, password_salt, phone, alternate_phone, address, joining_date, designation, department_id, manager_id, role, status, created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Active',?,?)`
+          `INSERT INTO taskms_profiles (id, org_id, user_code, full_name, email, password_hash, password_salt, phone, alternate_phone, address, joining_date, designation, department_id, manager_id, role, status, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Active',?,?)`
         ).bind(
-          newId, userCode, full_name, email, hash, salt,
+          newId, orgId, userCode, full_name, email, hash, salt,
           safeText(body.phone, 30) || null, safeText(body.alternate_phone, 30) || null,
           safeText(body.address, 500) || null, body.joining_date || null,
           safeText(body.designation, 80) || null, body.department_id || null,
@@ -1034,12 +1076,13 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const taskId = crypto.randomUUID()
       const taskNo = await nextCode(env, 'task_no', 'TSK')
       const priority = ['Low', 'Normal', 'High', 'Urgent'].includes(String(body.priority)) ? String(body.priority) : 'Normal'
+      const orgId = profile.org_id || 'org-global-era'
       const batch: D1PreparedStatement[] = [
         env.DB.prepare(
-          `INSERT INTO taskms_tasks (id, unit_id, task_no, title, description, project_id, priority, status, progress, start_date, due_date, due_time, estimated_minutes, created_by, supervisor_id, client_request_id, created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?,'Assigned',0,?,?,?,?,?,?,?,?,?)`
+          `INSERT INTO taskms_tasks (id, org_id, unit_id, task_no, title, description, project_id, priority, status, progress, start_date, due_date, due_time, estimated_minutes, created_by, supervisor_id, client_request_id, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?,?,'Assigned',0,?,?,?,?,?,?,?,?,?)`
         ).bind(
-          taskId, unitId, taskNo, title, safeText(body.description, 8000) || null, body.project_id || null, priority,
+          taskId, orgId, unitId, taskNo, title, safeText(body.description, 8000) || null, body.project_id || null, priority,
           body.start_date || null, body.due_date || null, body.due_time || null,
           Math.max(0, Math.min(100000, Math.trunc(Number(body.estimated_minutes) || 0))),
           myId, body.supervisor_id || myId, reqId, ts, ts,
@@ -1057,6 +1100,15 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       ]
       await env.DB.batch(batch)
       await notifyUsers(env, assignees, 'New Task Assigned', `${taskNo} · ${title}`, taskId)
+      if (priority === 'Urgent' && env.AAKASH_SMS_TOKEN) {
+        const orgRow = await env.DB.prepare('SELECT sms_enabled, sms_on_urgent_task FROM taskms_organizations WHERE id=?').bind(orgId).first<{ sms_enabled: number; sms_on_urgent_task: number }>()
+        if (orgRow?.sms_enabled && orgRow?.sms_on_urgent_task) {
+          const phones = await selectByIds(env, 'taskms_profiles', 'id', assignees, 'phone')
+          for (const p of phones) {
+            if (p.phone) await sendAakashSms(env, orgId, String(p.phone), `Urgent Task (${taskNo}): ${title}`, 'urgent_task', myId)
+          }
+        }
+      }
       await addAudit(env, myId, 'TASK_CREATED', 'task', taskId, { assignees })
       return json({ task: { id: taskId, task_no: taskNo, title } }, 200, req)
     }
@@ -1268,9 +1320,10 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       adminOnly()
       const unitId = await mustUnit(body.unit_id)
       const id = crypto.randomUUID()
+      const orgId = profile.org_id || 'org-global-era'
       await env.DB.prepare(
-        'INSERT INTO taskms_notices (id, unit_id, title, message, priority, target_type, target_user_id, target_department_id, target_manager_id, start_date, end_date, is_active, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,1,?,?)'
-      ).bind(id, unitId, safeText(body.title, 180), safeText(body.message, 4000), body.priority || 'Normal', body.target_type || 'all', body.target_user_id || null, body.target_department_id || null, body.target_manager_id || null, body.start_date || null, body.end_date || null, myId, ts).run()
+        'INSERT INTO taskms_notices (id, org_id, unit_id, title, message, priority, target_type, target_user_id, target_department_id, target_manager_id, start_date, end_date, is_active, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)'
+      ).bind(id, orgId, unitId, safeText(body.title, 180), safeText(body.message, 4000), body.priority || 'Normal', body.target_type || 'all', body.target_user_id || null, body.target_department_id || null, body.target_manager_id || null, body.start_date || null, body.end_date || null, myId, ts).run()
       return json({ id }, 200, req)
     }
     case 'toggle_notice': {
@@ -1297,8 +1350,9 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       if (name.length < 3) throw new Error('Project name too short')
       const id = crypto.randomUUID()
       const project_no = await nextCode(env, 'project_no', 'PRJ')
-      await env.DB.prepare("INSERT INTO taskms_projects (id, unit_id, project_no, name, description, status, manager_id, created_at, updated_at) VALUES (?,?,?,?,?,'Active',?,?,?)")
-        .bind(id, unitId, project_no, name, safeText(body.description, 1500) || null, body.manager_id || myId, ts, ts).run()
+      const orgId = profile.org_id || 'org-global-era'
+      await env.DB.prepare("INSERT INTO taskms_projects (id, org_id, unit_id, project_no, name, description, status, manager_id, created_at, updated_at) VALUES (?,?,?,?,?,?,'Active',?,?,?)")
+        .bind(id, orgId, unitId, project_no, name, safeText(body.description, 1500) || null, body.manager_id || myId, ts, ts).run()
       return json({ project: { id, project_no, name } }, 200, req)
     }
     case 'create_milestone': {
@@ -1324,7 +1378,8 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const id = crypto.randomUUID()
       const name = safeText(body.name, 100)
       if (name.length < 2) throw new Error('Department name required')
-      await env.DB.prepare('INSERT INTO taskms_departments (id, unit_id, name, created_at) VALUES (?,?,?,?)').bind(id, unitId, name, ts).run()
+      const orgId = profile.org_id || 'org-global-era'
+      await env.DB.prepare('INSERT INTO taskms_departments (id, org_id, unit_id, name, created_at) VALUES (?,?,?,?,?)').bind(id, orgId, unitId, name, ts).run()
       return json({ department: { id, name } }, 200, req)
     }
     case 'create_unit': {
@@ -1333,9 +1388,10 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const name = safeText(body.name, 160)
       const code = safeText(body.code, 40).toUpperCase().replace(/[^A-Z0-9_]/g, '_')
       const color = /^#[a-f0-9]{6}$/i.test(String(body.color)) ? String(body.color) : '#2463eb'
+      const orgId = profile.org_id || 'org-global-era'
       await env.DB.batch([
-        env.DB.prepare("INSERT INTO taskms_business_units (id, code, name, description, color, status, created_at, updated_at) VALUES (?,?,?,?,?,'Active',?,?)")
-          .bind(id, code, name, safeText(body.description, 1000) || null, color, ts, ts),
+        env.DB.prepare("INSERT INTO taskms_business_units (id, org_id, code, name, description, color, status, created_at, updated_at) VALUES (?,?,?,?,?,?,'Active',?,?)")
+          .bind(id, orgId, code, name, safeText(body.description, 1000) || null, color, ts, ts),
         env.DB.prepare("INSERT OR IGNORE INTO taskms_working_calendars (unit_id, weekly_off) VALUES (?, '[6]')").bind(id),
       ])
       return json({ unit: { id, name, code } }, 200, req)
@@ -1522,8 +1578,9 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const unitId = await mustUnit(body.unit_id)
       await canView(unitId)
       const id = crypto.randomUUID()
-      await env.DB.prepare("INSERT INTO taskms_attendance (id, unit_id, user_id, work_date, check_in_at, status, notes, created_at) VALUES (?,?,?,?,?,'Present',?,?)")
-        .bind(id, unitId, myId, today, ts, safeText(body.notes, 300) || null, ts).run()
+      const orgId = profile.org_id || 'org-global-era'
+      await env.DB.prepare("INSERT INTO taskms_attendance (id, org_id, unit_id, user_id, work_date, check_in_at, status, notes, created_at) VALUES (?,?,?,?,?,?,'Present',?,?)")
+        .bind(id, orgId, unitId, myId, today, ts, safeText(body.notes, 300) || null, ts).run()
       return json({ attendance: { id, work_date: today, check_in_at: ts } }, 200, req)
     }
     case 'clock_out': {
@@ -1545,8 +1602,9 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end) || end < start) throw new Error('Valid leave date range required')
       if (reason.length < 3) throw new Error('Please provide a reason for leave')
       const id = crypto.randomUUID()
-      await env.DB.prepare("INSERT INTO taskms_leave_requests (id, unit_id, user_id, leave_type, start_date, end_date, reason, status, created_at) VALUES (?,?,?,?,?,?,?,'Pending',?)")
-        .bind(id, unitId, myId, leaveType, start, end, reason, ts).run()
+      const orgId = profile.org_id || 'org-global-era'
+      await env.DB.prepare("INSERT INTO taskms_leave_requests (id, org_id, unit_id, user_id, leave_type, start_date, end_date, reason, status, created_at) VALUES (?,?,?,?,?,?,?,?,'Pending',?)")
+        .bind(id, orgId, unitId, myId, leaveType, start, end, reason, ts).run()
       await addAudit(env, myId, 'LEAVE_REQUESTED', 'leave', id, { unit_id: unitId, start, end, leaveType })
       return json({ leave: { id, status: 'Pending' } }, 200, req)
     }
@@ -1562,12 +1620,210 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       await env.DB.prepare('UPDATE taskms_leave_requests SET status=?, reviewed_by=?, reviewed_at=?, remarks=? WHERE id=?')
         .bind(decision, myId, ts, remarks, id).run()
       await notifyUsers(env, [lv.user_id], `Leave ${decision}`, remarks || `Your leave request was ${decision.toLowerCase()}.`)
+      if (env.AAKASH_SMS_TOKEN) {
+        const staffProf = await env.DB.prepare('SELECT phone, org_id FROM taskms_profiles WHERE id=?').bind(lv.user_id).first<{ phone: string | null; org_id: string | null }>()
+        const lvOrgId = staffProf?.org_id || 'org-global-era'
+        const orgRow = await env.DB.prepare('SELECT sms_enabled, sms_on_leave FROM taskms_organizations WHERE id=?').bind(lvOrgId).first<{ sms_enabled: number; sms_on_leave: number }>()
+        if (staffProf?.phone && orgRow?.sms_enabled && orgRow?.sms_on_leave) {
+          await sendAakashSms(env, lvOrgId, staffProf.phone, `TaskMS: Your leave request has been ${decision}.${remarks ? ' ' + remarks : ''}`, 'leave', myId)
+        }
+      }
       await addAudit(env, myId, `LEAVE_${decision.toUpperCase()}`, 'leave', id, { remarks })
       return json({ success: true }, 200, req)
     }
     case 'mark_notification_read': {
       await env.DB.prepare('UPDATE taskms_notifications SET read_at=? WHERE id=? AND user_id=?').bind(ts, String(body.notification_id), myId).run()
       return json({ success: true }, 200, req)
+    }
+    // ========== SUPER ADMIN (MULTI-TENANT SAAS) ==========
+    case 'sa_stats': {
+      if (Number(profile.is_super_admin) !== 1) throw new Error('Super Admin access required')
+      const [orgs, users, tasks, smsMonth] = await Promise.all([
+        env.DB.prepare('SELECT id, code, name, plan, status, max_users, sms_monthly_limit, sms_enabled, sms_on_leave, sms_on_urgent_task, ai_enabled, expires_at, created_at FROM taskms_organizations ORDER BY created_at DESC').all<Record<string, unknown>>(),
+        env.DB.prepare('SELECT org_id, COUNT(*) as c FROM taskms_profiles GROUP BY org_id').all<{ org_id: string; c: number }>(),
+        env.DB.prepare('SELECT org_id, COUNT(*) as c FROM taskms_tasks GROUP BY org_id').all<{ org_id: string; c: number }>(),
+        env.DB.prepare("SELECT org_id, COUNT(*) as c FROM taskms_sms_logs WHERE status='sent' AND created_at >= ? GROUP BY org_id").bind(new Date().toISOString().slice(0, 7) + '-01T00:00:00.000Z').all<{ org_id: string; c: number }>(),
+      ])
+      const uMap = new Map((users.results || []).map((x) => [x.org_id, x.c]))
+      const tMap = new Map((tasks.results || []).map((x) => [x.org_id, x.c]))
+      const sMap = new Map((smsMonth.results || []).map((x) => [x.org_id, x.c]))
+      const list = (orgs.results || []).map((o) => ({
+        ...normalizeRow(o),
+        user_count: uMap.get(String(o.id)) || 0,
+        task_count: tMap.get(String(o.id)) || 0,
+        sms_used_month: sMap.get(String(o.id)) || 0,
+      }))
+      return json({
+        organizations: list,
+        integrations: {
+          aakash_sms: Boolean(env.AAKASH_SMS_TOKEN),
+          gemini_ai: Boolean(env.GEMINI_API_KEY),
+          turnstile: Boolean(env.TURNSTILE_SECRET_KEY),
+        },
+        totals: {
+          companies: list.length,
+          active: list.filter((o) => o.status === 'Active').length,
+          suspended: list.filter((o) => o.status !== 'Active').length,
+          users: list.reduce((s, o) => s + Number(o.user_count || 0), 0),
+          tasks: list.reduce((s, o) => s + Number(o.task_count || 0), 0),
+        },
+      }, 200, req)
+    }
+    case 'sa_create_org': {
+      if (Number(profile.is_super_admin) !== 1) throw new Error('Super Admin access required')
+      const name = safeText(body.name, 140)
+      const code = safeText(body.code || name, 32).toUpperCase().replace(/[^A-Z0-9_]/g, '_')
+      const adminEmail = safeText(body.admin_email, 254).toLowerCase()
+      const adminName = safeText(body.admin_name, 120) || `${name} Admin`
+      const plan = ['Trial', 'Basic', 'Pro', 'Enterprise'].includes(String(body.plan)) ? String(body.plan) : 'Trial'
+      const maxUsers = Math.max(5, Math.min(2000, Math.trunc(Number(body.max_users) || 25)))
+      const smsLimit = Math.max(0, Math.min(50000, Math.trunc(Number(body.sms_monthly_limit) || 100)))
+      if (name.length < 2 || code.length < 2) throw new Error('Company name and code are required')
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminEmail)) throw new Error('Valid Company Admin email is required')
+
+      const orgId = `org-${crypto.randomUUID().slice(0, 8)}`
+      const unitId = `unit-${crypto.randomUUID().slice(0, 8)}`
+      const deptId = `dept-${crypto.randomUUID().slice(0, 8)}`
+      const adminId = crypto.randomUUID()
+      const userCode = await nextCode(env, 'user_code', 'EMP')
+      const tempPassword = 'TaskMS#' + (1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 9000)) + '!' + randHex(2).toUpperCase()
+      const salt = randHex(18)
+      const hash = await pbkdf2Hash(tempPassword, salt)
+
+      await env.DB.batch([
+        env.DB.prepare(
+          "INSERT INTO taskms_organizations (id, code, name, plan, status, max_users, sms_monthly_limit, created_at, updated_at) VALUES (?,?,?,?,'Active',?,?,?,?)"
+        ).bind(orgId, code, name, plan, maxUsers, smsLimit, ts, ts),
+        env.DB.prepare(
+          "INSERT INTO taskms_business_units (id, org_id, code, name, description, color, status, created_at, updated_at) VALUES (?,?,?,?,?,'#2463eb','Active',?,?)"
+        ).bind(unitId, orgId, `${code}_HQ`, 'Head Office', `Primary branch for ${name}`, ts, ts),
+        env.DB.prepare("INSERT OR IGNORE INTO taskms_working_calendars (unit_id, weekly_off) VALUES (?, '[6]')").bind(unitId),
+        env.DB.prepare('INSERT INTO taskms_departments (id, org_id, unit_id, name, created_at) VALUES (?,?,?,?,?)')
+          .bind(deptId, orgId, unitId, 'Management', ts),
+        env.DB.prepare(
+          `INSERT INTO taskms_profiles (id, org_id, is_super_admin, user_code, full_name, email, password_hash, password_salt, phone, designation, department_id, role, status, created_at, updated_at)
+           VALUES (?,?,0,?,?,?,?,?,?,?,?,'admin','Active',?,?)`
+        ).bind(adminId, orgId, userCode, adminName, adminEmail, hash, salt, safeText(body.admin_phone, 30) || null, 'Company Admin', deptId, ts, ts),
+        env.DB.prepare("INSERT INTO taskms_unit_memberships (id, unit_id, user_id, role, status, created_at) VALUES (?,?,?,'unit_admin','Active',?)")
+          .bind(crypto.randomUUID(), unitId, adminId, ts),
+      ])
+
+      let smsResult: unknown = null
+      if (body.send_sms && body.admin_phone) {
+        smsResult = await sendAakashSms(env, orgId, String(body.admin_phone), `Welcome to Global Era TaskMS (${name}). Login: ${adminEmail}, Temp Password: ${tempPassword}`, 'onboarding', myId)
+      }
+      await addAudit(env, myId, 'ORG_CREATED', 'organization', orgId, { name, code, plan, adminEmail })
+      return json({ organization: { id: orgId, code, name, plan }, admin: { id: adminId, email: adminEmail, temporary_password: tempPassword }, sms: smsResult }, 200, req)
+    }
+    case 'sa_update_org': {
+      if (Number(profile.is_super_admin) !== 1) throw new Error('Super Admin access required')
+      const orgId = String(body.org_id || '')
+      if (!orgId) throw new Error('org_id is required')
+      const sets: string[] = []
+      const params: unknown[] = []
+      for (const k of ['name', 'plan', 'status', 'max_users', 'sms_monthly_limit', 'sms_enabled', 'ai_enabled', 'expires_at']) {
+        if (Object.hasOwn(body, k)) {
+          const val = (k === 'sms_enabled' || k === 'ai_enabled') ? (body[k] ? 1 : 0) : body[k]
+          sets.push(`${k}=?`)
+          params.push(val === '' ? null : val)
+        }
+      }
+      if (sets.length) {
+        sets.push('updated_at=?')
+        params.push(ts, orgId)
+        await env.DB.prepare(`UPDATE taskms_organizations SET ${sets.join(', ')} WHERE id=?`).bind(...params).run()
+      }
+      await addAudit(env, myId, 'ORG_UPDATED', 'organization', orgId, { keys: Object.keys(body) })
+      return json({ success: true }, 200, req)
+    }
+    // ========== ORG SMS SETTINGS & TEST ==========
+    case 'org_settings_status': {
+      const orgId = profile.org_id || 'org-global-era'
+      const [org, smsUsed, recentSms] = await Promise.all([
+        env.DB.prepare('SELECT id, code, name, plan, status, max_users, sms_monthly_limit, sms_enabled, sms_on_leave, sms_on_urgent_task, ai_enabled FROM taskms_organizations WHERE id=?')
+          .bind(orgId).first<Record<string, unknown>>(),
+        getMonthlySmsUsage(env, orgId),
+        env.DB.prepare('SELECT id, recipient, kind, message_preview, status, created_at FROM taskms_sms_logs WHERE org_id=? ORDER BY created_at DESC LIMIT 15')
+          .bind(orgId).all(),
+      ])
+      return json({
+        organization: org ? normalizeRow(org) : null,
+        sms_used_month: smsUsed,
+        recent_sms: recentSms.results || [],
+        integrations: {
+          aakash_sms_configured: Boolean(env.AAKASH_SMS_TOKEN),
+          gemini_ai_configured: Boolean(env.GEMINI_API_KEY),
+        },
+      }, 200, req)
+    }
+    case 'update_org_settings': {
+      adminOnly()
+      const orgId = profile.org_id || 'org-global-era'
+      const sets: string[] = []
+      const params: unknown[] = []
+      for (const k of ['sms_on_leave', 'sms_on_urgent_task']) {
+        if (Object.hasOwn(body, k)) {
+          sets.push(`${k}=?`)
+          params.push(body[k] ? 1 : 0)
+        }
+      }
+      if (sets.length) {
+        sets.push('updated_at=?')
+        params.push(ts, orgId)
+        await env.DB.prepare(`UPDATE taskms_organizations SET ${sets.join(', ')} WHERE id=?`).bind(...params).run()
+      }
+      return json({ success: true }, 200, req)
+    }
+    case 'send_test_sms': {
+      adminOnly()
+      const orgId = profile.org_id || 'org-global-era'
+      const phone = safeText(body.phone, 25)
+      if (!normalizeNepalPhone(phone)) throw new Error('Enter a valid 10-digit Nepal mobile number (e.g. 98XXXXXXXX)')
+      const res = await sendAakashSms(env, orgId, phone, 'Global Era TaskMS: Aakash SMS test notification successful.', 'test', myId)
+      return json(res, 200, req)
+    }
+    // ========== GEMINI AI FEATURES (ORG-SCOPED) ==========
+    case 'ai_parse_task': {
+      managerOnly()
+      const orgId = profile.org_id || 'org-global-era'
+      const input = safeText(body.text, 1200)
+      if (input.length < 5) throw new Error('Enter a task description (at least 5 characters)')
+      const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kathmandu' })
+      const prompt = `You are a smart office task assistant. Today is ${today} (Asia/Kathmandu).
+Parse this Nepali/Romanized Nepali/English task instruction into strict JSON with keys:
+{"title":"concise task title","description":"clear details","priority":"Low|Normal|High|Urgent","due_date":"YYYY-MM-DD or empty string","estimated_minutes":60,"checklist":["step 1","step 2","step 3"]}
+Instruction: """${input}"""`
+      const raw = await callGemini(env, orgId, myId, 'parse_task', prompt, 'auto', true)
+      const parsed = JSON.parse(raw) as Record<string, unknown>
+      return json({ task: parsed }, 200, req)
+    }
+    case 'ai_executive_summary': {
+      managerOnly()
+      const orgId = profile.org_id || 'org-global-era'
+      const lang = body.language === 'en' ? 'English' : 'Nepali (Devanagari)'
+      const [tasksRes, attRes, lvRes] = await Promise.all([
+        env.DB.prepare('SELECT title, status, priority, due_date, progress FROM taskms_tasks WHERE org_id=? ORDER BY updated_at DESC LIMIT 80').bind(orgId).all(),
+        env.DB.prepare('SELECT work_date, COUNT(*) as c FROM taskms_attendance WHERE org_id=? GROUP BY work_date ORDER BY work_date DESC LIMIT 7').bind(orgId).all(),
+        env.DB.prepare("SELECT status, COUNT(*) as c FROM taskms_leave_requests WHERE org_id=? GROUP BY status").bind(orgId).all(),
+      ])
+      const prompt = `Write a concise, professional executive management summary in ${lang} (bullet points, under 220 words) using ONLY this live company data. Include: progress highlights, overdue/urgent risks, attendance/leave snapshot, and 3 clear action items for tomorrow.
+Tasks: ${JSON.stringify(tasksRes.results || [])}
+Attendance (recent days): ${JSON.stringify(attRes.results || [])}
+Leave requests: ${JSON.stringify(lvRes.results || [])}`
+      const summary = await callGemini(env, orgId, myId, 'executive_summary', prompt, body.language === 'en' ? 'en' : 'ne', false)
+      return json({ summary }, 200, req)
+    }
+    case 'ai_draft_notice': {
+      adminOnly()
+      const orgId = profile.org_id || 'org-global-era'
+      const topic = safeText(body.topic, 400)
+      if (topic.length < 3) throw new Error('Enter a notice topic')
+      const lang = body.language === 'en' ? 'English' : 'Nepali (Devanagari)'
+      const prompt = `Draft a polite, professional office notice in ${lang} for this topic. Return strict JSON: {"title":"short title","message":"notice body","priority":"Normal|Important|Urgent"}.
+Topic: """${topic}"""`
+      const raw = await callGemini(env, orgId, myId, 'draft_notice', prompt, body.language === 'en' ? 'en' : 'ne', true)
+      const draft = JSON.parse(raw) as { title?: string; message?: string; priority?: string }
+      return json({ draft }, 200, req)
     }
     default:
       return err(`Unknown action: ${action}`, 400, req)
@@ -1576,7 +1832,8 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
 
 async function handleFiles(req: Request, env: Env, url: URL): Promise<Response> {
   if (url.pathname === '/api/files/upload' && req.method === 'POST') {
-    const { userId } = await getActor(req, env)
+    const { userId, profile } = await getActor(req, env)
+    const orgId = profile.org_id || 'org-global-era'
     const rlKey = `upload:${userId}`
     if (!(await checkRateLimit(env, rlKey, 20, 300))) return err('Upload rate limit exceeded. Try again shortly.', 429, req)
     await recordAttempt(env, rlKey, 20, 300, 5)
@@ -1588,10 +1845,10 @@ async function handleFiles(req: Request, env: Env, url: URL): Promise<Response> 
       return err('Unsupported file type. Allowed: PDF, PNG, JPG, WebP, Office docs, TXT, CSV.', 415, req)
     }
     const cleanName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80)
-    const key = `taskms/${new Date().toISOString().slice(0, 10)}/${crypto.randomUUID()}-${cleanName}`
+    const key = `taskms/${orgId}/${new Date().toISOString().slice(0, 10)}/${crypto.randomUUID()}-${cleanName}`
     await env.FILES.put(key, file.stream(), {
       httpMetadata: { contentType: file.type },
-      customMetadata: { uploadedBy: userId },
+      customMetadata: { uploadedBy: userId, orgId },
     })
     return json({ key, url: `/api/files/${encodeURIComponent(key)}`, name: file.name, size: file.size }, 200, req)
   }
@@ -1599,6 +1856,10 @@ async function handleFiles(req: Request, env: Env, url: URL): Promise<Response> 
     const { profile } = await getActor(req, env)
     const key = decodeURIComponent(url.pathname.slice('/api/files/'.length))
     if (!key.startsWith('taskms/') || key.includes('..')) return err('Invalid file key', 400, req)
+    const orgId = profile.org_id || 'org-global-era'
+    if (Number(profile.is_super_admin) !== 1 && key.startsWith('taskms/org-') && !key.startsWith(`taskms/${orgId}/`)) {
+      return err('Not authorized to access this company file', 403, req)
+    }
     // Verify ownership if linked as task evidence
     if (profile.role !== 'admin') {
       const ev = await env.DB.prepare('SELECT task_id FROM taskms_task_evidence WHERE r2_key = ? LIMIT 1').bind(key).first<{ task_id: string }>()
