@@ -1832,3 +1832,163 @@ body {
 @media (max-width: 640px) {
   .att-leave-row3 { grid-template-columns: 1fr; }
 }
+
+/* ==========================================================================
+   Premium Dual Calendar (Nepali BS & English AD)
+   ========================================================================== */
+.cal-shell {
+  padding: 0;
+  overflow: hidden;
+}
+.cal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--ds-border);
+  background: var(--ds-surface);
+}
+.cal-title-block {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.cal-title-block h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--ds-text);
+  letter-spacing: -.02em;
+}
+.cal-title-block small {
+  font-size: var(--fs-xs);
+  color: var(--ds-text-muted);
+}
+.cal-nav-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.cal-arrow {
+  width: 34px;
+  height: 34px;
+  border: 1px solid var(--ds-border);
+  background: var(--ds-surface-subtle);
+}
+.cal-grid-wrap {
+  width: 100%;
+  overflow-x: auto;
+}
+.cal-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  background: var(--ds-surface-subtle);
+  border-bottom: 1px solid var(--ds-border);
+  min-width: 640px;
+}
+.cal-weekdays > div {
+  padding: 10px 8px;
+  text-align: center;
+  font-size: var(--fs-xs);
+  font-weight: 700;
+  color: var(--ds-text-muted);
+  letter-spacing: .02em;
+}
+.cal-weekdays .cal-sat {
+  color: var(--ds-danger-fg);
+}
+.cal-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  min-width: 640px;
+}
+.cal-cell {
+  min-height: 106px;
+  border: 0;
+  border-right: 1px solid var(--ds-border);
+  border-bottom: 1px solid var(--ds-border);
+  background: var(--ds-surface);
+  padding: 8px;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  cursor: pointer;
+  min-width: 0;
+  transition: background .14s ease;
+}
+.cal-cell:hover {
+  background: var(--ds-surface-subtle);
+}
+.cal-cell:nth-child(7n) {
+  border-right: 0;
+}
+.cal-cell.cal-outside {
+  background: var(--ds-bg);
+  opacity: .52;
+}
+.cal-cell.cal-sat-cell .cal-num-primary {
+  color: var(--ds-danger-fg);
+}
+.cal-cell.cal-has-holiday {
+  background: rgba(239, 68, 68, .03);
+}
+.cal-cell.cal-today {
+  background: var(--ds-info-bg);
+  box-shadow: inset 0 0 0 2px var(--blue);
+}
+.cal-cell-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+}
+.cal-num-primary {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ds-text);
+  font-variant-numeric: tabular-nums;
+}
+.cal-num-secondary {
+  font-size: 11px;
+  color: var(--ds-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.cal-cell-events {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.cal-ev {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cal-ev-task {
+  background: var(--ds-info-bg);
+  color: var(--ds-info-fg);
+}
+.cal-ev-done {
+  background: var(--ds-success-bg);
+  color: var(--ds-success-fg);
+}
+.cal-ev-overdue,
+.cal-ev-hol {
+  background: var(--ds-danger-bg);
+  color: var(--ds-danger-fg);
+}
+.cal-more {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--ds-text-muted);
+  padding-left: 2px;
+}

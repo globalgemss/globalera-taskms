@@ -53,3 +53,32 @@ export function adToBs(dateInput: Date | string = new Date()): { year: number; m
 export function todayBsLabel(): string {
   return adToBs(new Date())?.formatted || ''
 }
+
+export const BS_MONTH_NAMES_EN = BS_MONTHS_EN
+export const BS_MONTH_NAMES_NE = BS_MONTHS_NE
+
+export function toNepaliDigits(input: number | string): string {
+  const map = ['०', '१', '२', '३', '४', '५', '६', '७', '८', '९']
+  return String(input).replace(/\d/g, (d) => map[Number(d)])
+}
+
+export function getBsMonthDays(year: number, month1: number): number {
+  return BS_DATA[year]?.[month1 - 1] ?? 30
+}
+
+export function bsToAd(bsYear: number, bsMonth1: number, bsDay: number): string | null {
+  if (!BS_DATA[bsYear] || bsMonth1 < 1 || bsMonth1 > 12) return null
+  let offsetDays = 0
+  for (let y = 2081; y < bsYear; y++) {
+    const arr = BS_DATA[y]
+    if (!arr) return null
+    offsetDays += arr.reduce((a, b) => a + b, 0)
+  }
+  for (let m = 0; m < bsMonth1 - 1; m++) {
+    offsetDays += BS_DATA[bsYear][m]
+  }
+  offsetDays += bsDay - 1
+  const anchorUtc = Date.UTC(2024, 3, 13)
+  const target = new Date(anchorUtc + offsetDays * 86400000)
+  return target.toISOString().slice(0, 10)
+}
