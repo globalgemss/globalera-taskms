@@ -105,7 +105,7 @@ body {
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  overflow-x: hidden;
+  overflow-x: clip;
 }
 
 .stat-value,
@@ -157,6 +157,17 @@ body {
 .sidebar {
   border-right: 1px solid rgba(255, 255, 255, .06);
   transition: width .18s ease;
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  height: 100dvh;
+  align-self: start;
+  overflow: hidden;
+}
+.app-shell {
+  min-height: 100vh;
+  min-height: 100dvh;
+  align-items: start;
 }
 .sidebar-brand {
   height: 64px;
