@@ -6,6 +6,7 @@ import { Toaster } from 'sonner'
 import App from './App'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { ThemeProvider, applyTheme, readStoredTheme } from './lib/theme'
+import { LanguageProvider } from './lib/i18n'
 import './style.css'
 
 applyTheme(readStoredTheme())
@@ -25,12 +26,14 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <ErrorBoundary>
       <ThemeProvider>
-        <QueryClientProvider client={queryClient}>
-          <BrowserRouter>
-            <App />
-          </BrowserRouter>
-          <Toaster position="top-right" richColors closeButton />
-        </QueryClientProvider>
+        <LanguageProvider>
+          <QueryClientProvider client={queryClient}>
+            <BrowserRouter>
+              <App />
+            </BrowserRouter>
+            <Toaster position="top-right" richColors closeButton />
+          </QueryClientProvider>
+        </LanguageProvider>
       </ThemeProvider>
     </ErrorBoundary>
   </React.StrictMode>,
