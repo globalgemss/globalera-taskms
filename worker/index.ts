@@ -930,7 +930,14 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const email = providedEmail || (role === 'staff' ? `staff-${randHex(8)}@example.invalid` : '')
       if (full_name.length < 2 || !['staff', 'manager', 'admin'].includes(role)) throw new Error('Valid name and role required')
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('A valid email is required for Admin and Manager')
-      const unitId = await mustUnit(body.unit_id)
+      const primaryUnitId = await mustUnit(body.unit_id)
+      const requestedUnitIds = Array.isArray(body.unit_ids) ? uniqueIds(body.unit_ids) : []
+      const targetUnitIds = uniqueIds([primaryUnitId, ...requestedUnitIds])
+      const validUnits = await selectByIds(env, 'taskms_business_units', 'id', targetUnitIds, 'id, org_id, status')
+      const allowedUnitIds = validUnits
+        .filter((u) => u.status === 'Active' && String(u.org_id || 'org-global-era') === (profile.org_id || 'org-global-era'))
+        .map((u) => String(u.id))
+      const finalUnitIds = allowedUnitIds.length ? allowedUnitIds : [primaryUnitId]
       const newId = crypto.randomUUID()
       const userCode = await nextCode(env, 'user_code', 'EMP')
       const tempPassword = randHex(8) + 'A!'
@@ -951,9 +958,11 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
           safeText(body.designation, 80) || null, body.department_id || null,
           body.manager_id || null, role, ts, ts,
         ),
-        env.DB.prepare(
-          "INSERT INTO taskms_unit_memberships (id, unit_id, user_id, role, status, created_at) VALUES (?,?,?,?,'Active',?)"
-        ).bind(crypto.randomUUID(), unitId, newId, role === 'admin' ? 'unit_admin' : role === 'manager' ? 'manager' : 'staff', ts),
+        ...finalUnitIds.map((uid) =>
+          env.DB.prepare(
+            "INSERT OR IGNORE INTO taskms_unit_memberships (id, unit_id, user_id, role, status, created_at) VALUES (?,?,?,?,'Active',?)"
+          ).bind(crypto.randomUUID(), uid, newId, role === 'admin' ? 'unit_admin' : role === 'manager' ? 'manager' : 'staff', ts)
+        ),
       ])
 
       let access: Record<string, unknown> = {}
