@@ -8,6 +8,7 @@ import { ErrorBoundary } from './components/ErrorBoundary'
 import { ThemeProvider, applyTheme, readStoredTheme } from './lib/theme'
 import { LanguageProvider } from './lib/i18n'
 import './style.css'
+import './design-system.css'
 
 applyTheme(readStoredTheme())
 
