@@ -1,7 +1,7 @@
 import {useMemo,useState,useEffect} from 'react'
 import {useNavigate,useParams,useSearchParams} from 'react-router-dom'
 import {useQuery,useQueryClient} from '@tanstack/react-query'
-import {CalendarClock,CheckCircle2,ChevronRight,Clock3,Filter,MessageSquare,Plus,Send,UserRound,RotateCcw,ArrowLeft,UserPlus,AlertTriangle,ListTodo,Flag,Milestone,Timer,LayoutGrid,Rows3,MoveRight} from 'lucide-react'
+import {CalendarClock,CheckCircle2,ChevronRight,Clock3,Filter,MessageSquare,Plus,Send,UserRound,RotateCcw,ArrowLeft,UserPlus,AlertTriangle,ListTodo,Flag,Milestone,Timer,LayoutGrid,Table2,Grid2x2,Eye,FolderKanban,FileText,ArrowUpDown,X} from 'lucide-react'
 import {toast} from 'sonner'
 import {api,supabase,uploadEvidenceFile} from '../lib/supabase'
 import {TimerPanel} from '../components/TimerPanel'
@@ -15,8 +15,25 @@ import type {Task,Timeline,TaskNote,Followup} from '../lib/types'
 import {priorities,statuses,dateLabel,isOverdue,when} from '../lib/utils'
 import {Badge,Btn,Card,Field,Loader,PageTitle,SearchInput,Select,Surface,TextInput,TextArea,Empty} from '../components/UI'
 
+type ViewMode='board'|'table'|'cards'
+type PreviewFocus='overview'|'project'|'assignee'|'due'|'time'|'desc'|'priority'
+type SortKey='default'|'due_date'|'priority'|'status'|'progress'
+const VIEW_KEY='taskms_tasks_view_v1'
+const priorityRank:Record<string,number>={Urgent:4,High:3,Normal:2,Low:1}
+function readView():ViewMode{try{const v=localStorage.getItem(VIEW_KEY);if(v==='board'||v==='table'||v==='cards')return v}catch{/*ignore*/}return 'table'}
+function taskAssigneeText(t:Task){const names=(t.task_assignees||[]).map(a=>a.profiles?.full_name).filter(Boolean) as string[];return names.length?names.join(', '):'Unassigned'}
+function taskInitial(name?:string){return (name||'?').trim().slice(0,1).toUpperCase()}
+
 const defaultTask=()=>({unit_id:'',title:'',description:'',project_id:'',priority:'Normal',assignees:[] as string[],due_date:'',start_date:'',due_time:'',supervisor_id:'',estimated_minutes:60})
-export default function Tasks(){const nav=useNavigate(),[params,setParams]=useSearchParams(),{profile}=useAuth(),{data:tasks=[],isLoading,error}=useTasks(),[q,setQ]=useState(''),[status,setStatus]=useState('All'),[priority,setPriority]=useState('All'),[view,setView]=useState<'board'|'table'|'cards'>('board'),[createOpen,setCreateOpen]=useState(false),[moving,setMoving]=useState(false),{data:timers=[]}=useTimers(),queryClient=useQueryClient()
+export default function Tasks(){
+ const nav=useNavigate(),[params,setParams]=useSearchParams(),{profile}=useAuth(),{data:tasks=[],isLoading,error}=useTasks()
+ const [q,setQ]=useState(''),[status,setStatus]=useState('All'),[priority,setPriority]=useState('All')
+ const [view,setViewState]=useState<ViewMode>(()=>readView())
+ const [sortKey,setSortKey]=useState<SortKey>('default'),[sortDir,setSortDir]=useState<'asc'|'desc'>('asc')
+ const [preview,setPreview]=useState<{task:Task;focus:PreviewFocus}|null>(null)
+ const [createOpen,setCreateOpen]=useState(false),[moving,setMoving]=useState(false),{data:timers=[]}=useTimers(),queryClient=useQueryClient()
+ const setView=(v:ViewMode)=>{setViewState(v);try{localStorage.setItem(VIEW_KEY,v)}catch{/*ignore*/}}
+ const toggleSort=(k:SortKey)=>{if(sortKey===k)setSortDir(d=>d==='asc'?'desc':'asc');else{setSortKey(k);setSortDir('asc')}}
  useEffect(()=>{if(params.get('new')==='1'&&profile?.role!=='staff'){setCreateOpen(true);setParams({}, {replace:true})}},[params,profile,setParams])
  async function dropTask(t:Task,col:string){
   if(moving||col===t.status)return
@@ -70,12 +87,145 @@ export default function Tasks(){const nav=useNavigate(),[params,setParams]=useSe
   }catch(e){toast.error((e as Error).message)}finally{setMoving(false)}
  }
 
- const list=useMemo(()=>tasks.filter(t=>(status==='All'||(status==='Overdue'?isOverdue(t):t.status===status))&&(priority==='All'||t.priority===priority)&&[t.title,t.task_no,t.projects?.name||''].join(' ').toLowerCase().includes(q.toLowerCase())),[tasks,q,status,priority])
+ const list=useMemo(()=>{
+  const filtered=tasks.filter(t=>(status==='All'||(status==='Overdue'?isOverdue(t):t.status===status))&&(priority==='All'||t.priority===priority)&&[t.title,t.task_no,t.projects?.name||'',taskAssigneeText(t)].join(' ').toLowerCase().includes(q.toLowerCase()))
+  if(sortKey==='default')return filtered
+  const mul=sortDir==='asc'?1:-1
+  return [...filtered].sort((a,b)=>{
+   if(sortKey==='progress')return (a.progress-b.progress)*mul
+   if(sortKey==='priority')return ((priorityRank[a.priority]||0)-(priorityRank[b.priority]||0))*mul
+   if(sortKey==='status')return a.status.localeCompare(b.status)*mul
+   if(sortKey==='due_date')return (a.due_date||'9999-12-31').localeCompare(b.due_date||'9999-12-31')*mul
+   return 0
+  })
+ },[tasks,q,status,priority,sortKey,sortDir])
+
+ const previewSecs=preview?timers.filter(z=>z.task_id===preview.task.id).reduce((a,z)=>a+liveSeconds(z),0):0
+ const focusMeta=preview?({
+  overview:{icon:Eye,label:'Quick Overview',value:`${preview.task.status} · ${preview.task.progress}% complete`},
+  project:{icon:FolderKanban,label:'Project',value:preview.task.projects?.name||'General / No project'},
+  assignee:{icon:UserRound,label:'Assigned To',value:taskAssigneeText(preview.task)},
+  due:{icon:CalendarClock,label:'Schedule & Due Date',value:`${preview.task.start_date?dateLabel(preview.task.start_date)+' → ':''}${dateLabel(preview.task.due_date)}${preview.task.due_time?` · ${preview.task.due_time}`:''}${isOverdue(preview.task)?' (Overdue)':''}`},
+  time:{icon:Timer,label:'Estimated & Logged Time',value:`Estimate: ${preview.task.estimated_minutes||0} min · Logged: ${compactTime(previewSecs)}`},
+  desc:{icon:FileText,label:'Description',value:preview.task.description||'No description added yet.'},
+  priority:{icon:Flag,label:'Priority & Status',value:`${preview.task.priority} priority · ${isOverdue(preview.task)?'Overdue':preview.task.status}`},
+ }[preview.focus]):null
+ const FocusIcon=focusMeta?.icon||Eye
+
  return <div className="fade-in"><PageTitle title="Task Management" description="Plan, assign, track and complete work in one place." action={profile?.role!=='staff'?<Btn onClick={()=>setCreateOpen(true)}><Plus size={17}/>New Task</Btn>:undefined}/>
  <div className="task-summary"><Card><strong>{tasks.length}</strong><span>Total Tasks</span></Card><Card><strong>{tasks.filter(t=>t.status==='In Progress').length}</strong><span>In Progress</span></Card><Card><strong>{tasks.filter(isOverdue).length}</strong><span>Overdue</span></Card><Card><strong>{tasks.filter(t=>t.status==='Completed').length}</strong><span>Completed</span></Card></div>
- <Card className="list-panel"><div className="list-toolbar"><SearchInput value={q} onChange={setQ} placeholder="Search by task ID, title, or project…"/><div className="toolbar-select"><Filter size={16}/><Select aria-label="Filter by status" value={status} onChange={e=>setStatus(e.target.value)}><option>All</option>{[...statuses,'Overdue'].map(s=><option key={s}>{s}</option>)}</Select></div><Select aria-label="Filter by priority" className="filter-priority" value={priority} onChange={e=>setPriority(e.target.value)}><option>All</option>{priorities.map(s=><option key={s}>{s}</option>)}</Select><div className="view-switch"><button aria-label="Kanban view" className={view==='board'?'active':''} onClick={()=>setView('board')}><LayoutGrid size={15}/> Board</button><button aria-label="Table view" className={view==='table'?'active':''} onClick={()=>setView('table')}>Table</button><button aria-label="Card view" className={view==='cards'?'active':''} onClick={()=>setView('cards')}>Cards</button></div></div>
- {isLoading?<Loader/>:error?<div className="error-box">{(error as Error).message}</div>:!list.length?<Empty title="No matching tasks" description="Try changing the filters or create a task."/>:view==='board'?<SmartKanbanBoard tasks={list} timers={timers} role={profile?.role||'staff'} userId={profile?.id} disabled={moving} onOpen={t=>nav(`/tasks/${t.id}`)} onMove={(t,col)=>void dropTask(t,col)}/>:view==='table'?<div className="responsive-table"><table><thead><tr><th>Task</th><th>Priority</th><th>Status</th><th>Progress</th><th>Due Date</th><th/></tr></thead><tbody>{list.map(t=><tr key={t.id} onClick={()=>nav(`/tasks/${t.id}`)} tabIndex={0} onKeyDown={e=>e.key==='Enter'&&nav(`/tasks/${t.id}`)} className="click-row"><td><strong>{t.title}</strong><small>{t.task_no} · {t.projects?.name||'General'}</small></td><td><Badge value={t.priority}/></td><td><Badge value={isOverdue(t)?'Overdue':t.status}/></td><td><div className="progress-inline"><span><i style={{width:`${t.progress}%`}}/></span><small>{t.progress}%</small></div></td><td>{dateLabel(t.due_date)}</td><td><ChevronRight size={17}/></td></tr>)}</tbody></table></div>:<div className="task-card-grid">{list.map(t=><button className="task-card" key={t.id} onClick={()=>nav(`/tasks/${t.id}`)}><div className="task-card-head"><span>{t.task_no}</span><Badge value={t.priority}/></div><h3>{t.title}</h3><p>{t.description||'No description added'}</p><div className="task-card-meta"><Badge value={isOverdue(t)?'Overdue':t.status}/><span><CalendarClock size={14}/> {dateLabel(t.due_date)}</span></div><div className="progress-inline"><span><i style={{width:`${t.progress}%`}}/></span><small>{t.progress}%</small></div></button>)}</div>}
- <div className="table-bottom">Showing {list.length} of {tasks.length} tasks <span>Up to 300 recent records loaded · server/D1 scoped</span></div></Card>
+ <Card className="list-panel">
+  <div className="list-toolbar">
+   <SearchInput value={q} onChange={setQ} placeholder="Search by ID, title, project or assignee…"/>
+   <div className="toolbar-select"><Filter size={16}/><Select aria-label="Filter by status" value={status} onChange={e=>setStatus(e.target.value)}><option>All</option>{[...statuses,'Overdue'].map(s=><option key={s}>{s}</option>)}</Select></div>
+   <Select aria-label="Filter by priority" className="filter-priority" value={priority} onChange={e=>setPriority(e.target.value)}><option>All</option>{priorities.map(s=><option key={s}>{s}</option>)}</Select>
+   <div className="view-switch" role="tablist" aria-label="Task view mode">
+    <button type="button" role="tab" aria-selected={view==='board'} className={view==='board'?'active':''} onClick={()=>setView('board')}><LayoutGrid size={14}/><span>Board</span></button>
+    <button type="button" role="tab" aria-selected={view==='table'} className={view==='table'?'active':''} onClick={()=>setView('table')}><Table2 size={14}/><span>Table</span></button>
+    <button type="button" role="tab" aria-selected={view==='cards'} className={view==='cards'?'active':''} onClick={()=>setView('cards')}><Grid2x2 size={14}/><span>Cards</span></button>
+   </div>
+  </div>
+  {isLoading?<Loader/>:error?<div className="error-box">{(error as Error).message}</div>:!list.length?<Empty title="No matching tasks" description="Try changing the filters or create a task."/>:view==='board'?(
+   <SmartKanbanBoard tasks={list} timers={timers} role={profile?.role||'staff'} userId={profile?.id} disabled={moving} onOpen={t=>nav(`/tasks/${t.id}`)} onMove={(t,col)=>void dropTask(t,col)} onPreview={(t,focus)=>setPreview({task:t,focus:focus||'overview'})}/>
+  ):view==='table'?(
+   <div className="responsive-table">
+    <table>
+     <thead>
+      <tr>
+       <th className="th-sn">SN</th>
+       <th>Task</th>
+       <th><button type="button" className="th-sort" onClick={()=>toggleSort('priority')}>Priority <ArrowUpDown size={12}/></button></th>
+       <th><button type="button" className="th-sort" onClick={()=>toggleSort('status')}>Status <ArrowUpDown size={12}/></button></th>
+       <th>Assignee</th>
+       <th><button type="button" className="th-sort" onClick={()=>toggleSort('progress')}>Progress <ArrowUpDown size={12}/></button></th>
+       <th><button type="button" className="th-sort" onClick={()=>toggleSort('due_date')}>Due Date <ArrowUpDown size={12}/></button></th>
+       <th style={{textAlign:'right'}}>Actions</th>
+      </tr>
+     </thead>
+     <tbody>
+      {list.map((t,idx)=>{
+       const firstAssignee=t.task_assignees?.[0]?.profiles?.full_name
+       const extra=(t.task_assignees?.length||0)-1
+       const overdue=isOverdue(t)
+       return <tr key={t.id} onClick={()=>nav(`/tasks/${t.id}`)} tabIndex={0} onKeyDown={e=>e.key==='Enter'&&nav(`/tasks/${t.id}`)} className="click-row">
+        <td className="td-sn">{idx+1}</td>
+        <td><strong>{t.title}</strong><small>{t.task_no} · {t.projects?.name||'General'}</small></td>
+        <td><Badge value={t.priority}/></td>
+        <td><Badge value={overdue?'Overdue':t.status}/></td>
+        <td>{firstAssignee?<span className="assignee-chip" title={taskAssigneeText(t)}><b className="assignee-chip-dot">{taskInitial(firstAssignee)}</b><span>{firstAssignee}{extra>0?` +${extra}`:''}</span></span>:<span className="muted" style={{fontSize:12}}>—</span>}</td>
+        <td><div className="progress-inline"><span><i style={{width:`${t.progress}%`}}/></span><small>{t.progress}%</small></div></td>
+        <td className={overdue?'due-overdue':''}>{dateLabel(t.due_date)}</td>
+        <td onClick={e=>e.stopPropagation()}>
+         <div className="tbl-actions">
+          <button type="button" className="tbl-icon-btn" title="Quick Preview" aria-label={`Preview ${t.title}`} onClick={()=>setPreview({task:t,focus:'overview'})}><Eye size={15}/></button>
+          <button type="button" className="tbl-icon-btn" title="Open Full Task" aria-label={`Open ${t.title}`} onClick={()=>nav(`/tasks/${t.id}`)}><ChevronRight size={16}/></button>
+         </div>
+        </td>
+       </tr>
+      })}
+     </tbody>
+    </table>
+   </div>
+  ):(
+   <div className="task-card-grid">
+    {list.map(t=>{
+     const overdue=isOverdue(t)
+     const running=timers.some(z=>z.task_id===t.id&&z.state==='running')
+     return <div className={`task-card-pro ${overdue?'card-overdue':''}`} key={t.id}>
+      <div className="task-card-pro-head">
+       <span className="task-no-chip">{t.task_no}</span>
+       <Badge value={t.priority}/>
+      </div>
+      <button type="button" className="task-card-pro-title" onClick={()=>nav(`/tasks/${t.id}`)} title="Open full task details">{t.title}</button>
+      <div className="task-icon-bar" aria-label="Click an icon to view details in pop-up">
+       <button type="button" className="task-icon-chip" title="Project" aria-label="View project" onClick={()=>setPreview({task:t,focus:'project'})}><FolderKanban size={15}/></button>
+       <button type="button" className="task-icon-chip" title="Assignee" aria-label="View assignees" onClick={()=>setPreview({task:t,focus:'assignee'})}><UserRound size={15}/></button>
+       <button type="button" className={`task-icon-chip ${overdue?'chip-alert':''}`} title="Due Date" aria-label="View due date" onClick={()=>setPreview({task:t,focus:'due'})}><CalendarClock size={15}/></button>
+       <button type="button" className={`task-icon-chip ${running?'chip-active':''}`} title="Time & Timer" aria-label="View time" onClick={()=>setPreview({task:t,focus:'time'})}><Timer size={15}/></button>
+       <button type="button" className="task-icon-chip" title="Description" aria-label="View description" onClick={()=>setPreview({task:t,focus:'desc'})}><FileText size={15}/></button>
+       <button type="button" className="task-icon-chip" title="Priority & Status" aria-label="View priority" onClick={()=>setPreview({task:t,focus:'priority'})}><Flag size={15}/></button>
+       <button type="button" className="task-icon-chip" style={{marginLeft:'auto'}} title="Quick Preview Pop-up" aria-label="Full quick preview" onClick={()=>setPreview({task:t,focus:'overview'})}><Eye size={15}/></button>
+      </div>
+      <div className="task-card-pro-foot">
+       <Badge value={overdue?'Overdue':t.status}/>
+       <div className="progress-inline" style={{minWidth:90}}><span><i style={{width:`${t.progress}%`}}/></span><small>{t.progress}%</small></div>
+      </div>
+     </div>
+    })}
+   </div>
+  )}
+  <div className="table-bottom">Showing {list.length} of {tasks.length} tasks <span>Up to 300 recent records loaded · server/D1 scoped</span></div>
+ </Card>
+
+ <Surface
+  open={Boolean(preview)}
+  onOpenChange={v=>{if(!v)setPreview(null)}}
+  title={preview?`${preview.task.task_no} · ${preview.task.title}`:'Task Details'}
+  description={preview?`Status: ${isOverdue(preview.task)?'Overdue':preview.task.status} · Priority: ${preview.task.priority}`:undefined}
+  footer={preview?<><Btn variant="secondary" type="button" onClick={()=>setPreview(null)}><X size={15}/> Close</Btn><Btn type="button" onClick={()=>{const id=preview.task.id;setPreview(null);nav(`/tasks/${id}`)}}>Open Full Details & Timer <ChevronRight size={15}/></Btn></>:undefined}
+ >
+  {preview&&focusMeta&&(
+   <div>
+    <div className="qv-focus-banner">
+     <div className="qv-focus-icon"><FocusIcon size={18}/></div>
+     <div style={{minWidth:0}}>
+      <small>{focusMeta.label}</small>
+      <strong>{focusMeta.value}</strong>
+     </div>
+    </div>
+    <div className="qv-grid">
+     <div className="qv-cell"><small><FolderKanban size={13}/> Project</small><b>{preview.task.projects?.name||'General'}</b></div>
+     <div className="qv-cell"><small><UserRound size={13}/> Assignee(s)</small><b>{taskAssigneeText(preview.task)}</b></div>
+     <div className="qv-cell"><small><CalendarClock size={13}/> Due Date</small><b className={isOverdue(preview.task)?'due-overdue':''}>{dateLabel(preview.task.due_date)}{preview.task.due_time?` · ${preview.task.due_time}`:''}</b></div>
+     <div className="qv-cell"><small><Timer size={13}/> Estimate / Logged</small><b>{preview.task.estimated_minutes||0} min · {compactTime(previewSecs)}</b></div>
+     <div className="qv-cell"><small><Flag size={13}/> Priority</small><b><Badge value={preview.task.priority}/></b></div>
+     <div className="qv-cell"><small><CheckCircle2 size={13}/> Progress</small><b>{preview.task.progress}%</b></div>
+    </div>
+    {preview.task.description&&<div className="qv-desc">{preview.task.description}</div>}
+   </div>
+  )}
+ </Surface>
+
  <TaskForm open={createOpen} onClose={()=>setCreateOpen(false)}/>
  </div>
 }

@@ -1,5 +1,5 @@
 import {useRef,useState,type DragEvent,type PointerEvent} from 'react'
-import {CalendarClock,GripVertical,Timer,ArrowUpRight,MoveRight} from 'lucide-react'
+import {CalendarClock,GripVertical,Timer,ArrowUpRight,MoveRight,Eye,UserRound} from 'lucide-react'
 import type {Task} from '../lib/types'
 import {Badge} from './UI'
 import {dateLabel,isOverdue} from '../lib/utils'
@@ -15,7 +15,7 @@ const columns:Column[]=[
 ]
 
 type TouchDrag={id:string;pointerId:number;startX:number;startY:number;active:boolean}
-export function SmartKanbanBoard({tasks,timers,role,userId,disabled,onMove,onOpen}:{tasks:Task[];timers:TaskTimer[];role:string;userId?:string;disabled:boolean;onMove:(t:Task,column:KanbanStage)=>void;onOpen:(t:Task)=>void}){
+export function SmartKanbanBoard({tasks,timers,role,userId,disabled,onMove,onOpen,onPreview}:{tasks:Task[];timers:TaskTimer[];role:string;userId?:string;disabled:boolean;onMove:(t:Task,column:KanbanStage)=>void;onOpen:(t:Task)=>void;onPreview?:(t:Task,focus?:'overview'|'project'|'assignee'|'due'|'time'|'desc'|'priority')=>void}){
  const [over,setOver]=useState<KanbanStage|null>(null)
  const [dragId,setDragId]=useState<string|null>(null)
  const [touchId,setTouchId]=useState<string|null>(null)
@@ -69,10 +69,10 @@ export function SmartKanbanBoard({tasks,timers,role,userId,disabled,onMove,onOpe
    return <article key={t.id} className={`v33-kanban-task ${isOverdue(t)?'v33-overdue':''} ${touchId===t.id?'v33-touch-dragging':''}`} draggable={draggable}
     onDragStart={e=>{if(!draggable){e.preventDefault();return}setDragId(t.id);e.dataTransfer.effectAllowed='move';e.dataTransfer.setData('text/task-id',t.id)}}
     onDragEnd={()=>{setOver(null);setDragId(null)}}>
-   <div className="v33-task-eyebrow"><span>{t.task_no}</span><Badge value={t.priority}/></div>
+   <div className="v33-task-eyebrow"><span>{t.task_no}</span><div className="v33-eyebrow-actions">{onPreview&&<button type="button" className="tbl-icon-btn" style={{width:26,height:26}} title="Quick preview" aria-label={`Preview ${t.title}`} onClick={e=>{e.stopPropagation();onPreview(t,'overview')}}><Eye size={14}/></button>}<Badge value={t.priority}/></div></div>
    <button className="v33-task-title" type="button" onClick={()=>onOpen(t)} title="Open task details">{t.title}<ArrowUpRight size={15}/></button>
    <small className="v33-task-project">{t.projects?.name||'General Task'}</small>
-   <div className="v33-task-footer"><span><CalendarClock size={13}/>{dateLabel(t.due_date)}</span><span><Timer size={13}/>{compactTime(timers.filter(z=>z.task_id===t.id).reduce((a,z)=>a+liveSeconds(z),0))}</span></div>
+   <div className="v33-task-footer"><span><CalendarClock size={13}/>{dateLabel(t.due_date)}</span><span><UserRound size={13}/>{t.task_assignees?.[0]?.profiles?.full_name?.split(' ')[0]||'Unassigned'}</span><span><Timer size={13}/>{compactTime(timers.filter(z=>z.task_id===t.id).reduce((a,z)=>a+liveSeconds(z),0))}</span></div>
    <div className="v33-task-last"><div className="v33-kanban-progress" title={`${t.progress}% progress`}><i style={{width:`${t.progress}%`}}/></div>{isOverdue(t)&&<small className="v33-task-overdue">Overdue</small>}{draggable&&<button type="button" className="v33-drag-handle" aria-label={`Drag ${t.title} to another status`} title="Hold and drag to another column" onPointerDown={e=>touchStart(e,t)} onPointerMove={touchMove} onPointerUp={touchEnd} onPointerCancel={()=>{touch.current=null;setTouchId(null);setOver(null)}}><GripVertical size={17}/></button>}</div>
    {draggable&&<label className="v33-mobile-move"><MoveRight size={14}/><span>Move to</span><select aria-label={`Move ${t.title} to status`} defaultValue="" disabled={disabled} onChange={e=>{const key=e.target.value as KanbanStage;if(moves.includes(key))onMove(t,key);e.target.value=''}}><option value="">Choose status</option>{columns.filter(x=>moves.includes(x.key)).map(x=><option key={x.key} value={x.key}>{x.label}</option>)}</select></label>}
   </article>}) : <p className="v33-kanban-empty">No tasks in this stage</p>}</div>
