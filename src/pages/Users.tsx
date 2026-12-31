@@ -25,7 +25,7 @@ export default function Users(){
  const [editUser,setEditUser]=useState({full_name:'',phone:'',alternate_phone:'',address:'',joining_date:'',designation:'',status:'Active',department_id:'',manager_id:''})
  const [qrToken,setQrToken]=useState(''),[qrName,setQrName]=useState(''),[qrCode,setQrCode]=useState(''),[qrOpen,setQrOpen]=useState(false)
  const [tempSecret,setTempSecret]=useState(''),[tempKind,setTempKind]=useState<'pin'|'password'>('pin')
- const [note,setNote]=useState(''),[notePrivacy,setNotePrivacy]=useState('User'),[timelineFilter,setTimelineFilter]=useState('All')
+ const [note,setNote]=useState(''),[notePrivacy,setNotePrivacy]=useState('User'),[timelineFilter,setTimelineFilter]=useState('All'),[profileTab,setProfileTab]=useState<'overview'|'security'|'workspaces'|'timeline'>('overview')
  const {data:userTimeline=[]}=useQuery({queryKey:['user-timeline',details?.id],enabled:!!details,queryFn:async()=>{const{data,error}=await supabase.from('user_timeline').select('*').eq('user_id',details!.id).order('created_at',{ascending:false}).limit(80);if(error)throw error;return data||[]}})
  const filtered=users.filter(u=>(role==='All'||u.role===role)&&(status==='All'||u.status===status)&&[u.full_name,u.user_code,u.email,u.phone||'',u.designation||''].join(' ').toLowerCase().includes(search.toLowerCase()))
  const mutate=(name:keyof UserForm,value:string)=>setForm(f=>({...f,[name]:value}))
@@ -115,7 +115,98 @@ export default function Users(){
     <Field label="Address"><TextArea rows={2} value={form.address} onChange={e=>mutate('address',e.target.value)} placeholder="Current address / location"/></Field>
    </form>
   </Surface>
-  <Surface size="wide" title="User Profile" open={!!details} onOpenChange={v=>!v&&setDetails(null)}>{details&&<div><div className="profile-hero"><div className="avatar big-avatar">{initials(details.full_name)}</div><div><h2>{details.full_name}</h2><p>{details.user_code} · {details.designation||details.role}</p><Badge value={details.status}/></div></div><div className="profile-details"><div><small>Email / Access</small><b>{isInternal(details.email)?'QR-only staff':details.email}</b></div><div><small>Phone</small><b>{details.phone||'—'}</b></div><div><small>Alternate Phone</small><b>{details.alternate_phone||'—'}</b></div><div><small>Department</small><b>{details.departments?.name||'General'}</b></div><div><small>Joining date</small><b>{details.joining_date?dateLabel(details.joining_date):'—'}</b></div><div><small>Address</small><b>{details.address||'—'}</b></div></div><h3 className="subheading">Account Actions</h3><div className="action-grid"><Btn variant="secondary" onClick={()=>editProfile(details)}>Edit Profile</Btn>{details.role==='staff'?<><Btn variant="secondary" onClick={()=>void action('get_link',details)} loading={busy}><Link2 size={16}/> QR / Link</Btn><Btn variant="secondary" onClick={()=>void action('reset_pin',details)} loading={busy}><KeyRound size={16}/> Reset PIN</Btn><Btn variant="secondary" onClick={()=>void action('rotate_link',details)} loading={busy}><RefreshCw size={16}/> Regenerate QR</Btn></>:<Btn variant="secondary" onClick={()=>void action('admin_reset_password',details)} loading={busy}><KeyRound size={16}/> Reset Password</Btn>}<Btn variant="secondary" onClick={()=>void action('toggle',details)} loading={busy}><Shield size={16}/>{details.status==='Active'?'Deactivate':'Activate'}</Btn></div><div className="line-divider"/><h3 className="subheading">Assigned Workspaces</h3><div className="checkbox-list" style={{marginBottom:14}}>{units.map(u=>{const mem=details.unit_memberships?.find(m=>m.unit_id===u.id&&m.status==='Active');return <label className="check-member" key={u.id}><input type="checkbox" checked={Boolean(mem)} disabled={busy} onChange={async e=>{setBusy(true);try{const targetRole=details.role==='admin'?'unit_admin':details.role==='manager'?'manager':'staff';await api('set_unit_member',{unit_id:u.id,user_id:details.id,role:mem?.role||targetRole,status:e.target.checked?'Active':'Inactive'});toast.success(e.target.checked?`Added to ${u.name}`:`Removed from ${u.name}`);await query.invalidateQueries({queryKey:keys.profiles});setDetails(d=>d?{...d,unit_memberships:[...(d.unit_memberships||[]).filter(m=>m.unit_id!==u.id),{unit_id:u.id,role:mem?.role||targetRole,status:e.target.checked?'Active':'Inactive'}]}:d)}catch(err){toast.error((err as Error).message)}finally{setBusy(false)}}}/><span><strong>{u.name}</strong><small>{mem?`${mem.role} · Active`:'No access'}</small></span></label>})}</div><div className="line-divider"/><h3 className="subheading">Profile Notes & Timeline</h3><form onSubmit={saveNote} className="user-note-form"><TextInput required value={note} placeholder="Add a profile note…" onChange={e=>setNote(e.target.value)}/><Select aria-label="Note visibility" value={notePrivacy} onChange={e=>setNotePrivacy(e.target.value)}><option value="User">User visible</option><option value="Admin">Admin only</option></Select><Btn loading={busy} type="submit">Add Note</Btn></form><div className="v33-user-timeline-filters">{['All','Notes','Activity'].map(f=><button type="button" key={f} className={timelineFilter===f?'active':''} onClick={()=>setTimelineFilter(f)}>{f}</button>)}</div><div className="user-timeline">{userTimeline.filter(x=>timelineFilter==='All'||(timelineFilter==='Notes'?x.entry_type==='Note':x.entry_type!=='Note')).map(x=><div key={x.id}><span className="tiny-timeline-dot"/><div><b>{x.entry_type}</b><p>{x.description}</p><small>{dateLabel(x.created_at)} · {x.visibility} · {users.find(u=>u.id===x.actor_id)?.full_name||'System'}</small></div></div>)}{!userTimeline.length&&<p className="muted">No timeline entries.</p>}</div></div>}</Surface>
+  <Surface size="wide" title="User Profile" description={details?`${details.user_code} · ${details.designation||details.role}`:undefined} open={!!details} onOpenChange={v=>{if(!v){setDetails(null);setProfileTab('overview')}}}>
+   {details&&(
+    <div className="form-stack">
+     <div className={`project-card-pro user-tone-${details.role}`} style={{flexDirection:'row',alignItems:'center',justifyContent:'space-between',flexWrap:'wrap',gap:14,padding:'18px 20px'}}>
+      <div style={{display:'flex',alignItems:'center',gap:14,minWidth:0}}>
+       <div className="avatar big-avatar" style={{flex:'none'}}>{initials(details.full_name)}</div>
+       <div style={{minWidth:0}}>
+        <h2 style={{margin:'0 0 4px',fontSize:20,fontWeight:700,color:'var(--ds-text)'}}>{details.full_name}</h2>
+        <div style={{display:'flex',alignItems:'center',gap:6,flexWrap:'wrap'}}>
+         <span className="task-no-chip">{details.user_code}</span>
+         <Badge value={details.role}/>
+         <Badge value={details.status}/>
+        </div>
+       </div>
+      </div>
+      <Btn variant="secondary" onClick={()=>editProfile(details)}>Edit Profile</Btn>
+     </div>
+
+     <div className="section-tabs" role="tablist" aria-label="User profile tabs" style={{marginBottom:4}}>
+      <button type="button" role="tab" aria-selected={profileTab==='overview'} className={`section-tab ${profileTab==='overview'?'section-tab-active':''}`} style={{border:0,cursor:'pointer'}} onClick={()=>setProfileTab('overview')}>Overview</button>
+      <button type="button" role="tab" aria-selected={profileTab==='security'} className={`section-tab ${profileTab==='security'?'section-tab-active':''}`} style={{border:0,cursor:'pointer'}} onClick={()=>setProfileTab('security')}>Access & Security</button>
+      <button type="button" role="tab" aria-selected={profileTab==='workspaces'} className={`section-tab ${profileTab==='workspaces'?'section-tab-active':''}`} style={{border:0,cursor:'pointer'}} onClick={()=>setProfileTab('workspaces')}>Workspaces</button>
+      <button type="button" role="tab" aria-selected={profileTab==='timeline'} className={`section-tab ${profileTab==='timeline'?'section-tab-active':''}`} style={{border:0,cursor:'pointer'}} onClick={()=>setProfileTab('timeline')}>Notes & Timeline</button>
+     </div>
+
+     {profileTab==='overview'&&(
+      <div className="qv-grid" style={{marginBottom:0}}>
+       <div className="qv-cell"><small><Shield size={13}/> Access Method</small><b>{isInternal(details.email)?'QR + 4-digit PIN (staff)':details.email}</b></div>
+       <div className="qv-cell"><small><UsersRound size={13}/> Designation / Role</small><b>{details.designation||details.role}</b></div>
+       <div className="qv-cell"><small>Phone</small><b>{details.phone||'—'}</b></div>
+       <div className="qv-cell"><small>Alternate Phone</small><b>{details.alternate_phone||'—'}</b></div>
+       <div className="qv-cell"><small><Building2 size={13}/> Department</small><b>{details.departments?.name||'General'}</b></div>
+       <div className="qv-cell"><small>Joining Date</small><b>{details.joining_date?dateLabel(details.joining_date):'—'}</b></div>
+       <div className="qv-cell" style={{gridColumn:'1 / -1'}}><small>Address / Location</small><b>{details.address||'—'}</b></div>
+      </div>
+     )}
+
+     {profileTab==='security'&&(
+      <div className="form-stack">
+       <div className="add-user-method">
+        <Shield size={20}/>
+        <div>
+         <b>{details.role==='staff'?'QR Code + 4-digit PIN Authentication':'Email + Strong Password Authentication'}</b>
+         <small>{details.role==='staff'?'Share the personal QR link separately from the temporary PIN.':'Admin can issue a one-time password reset at any time.'}</small>
+        </div>
+       </div>
+       <div className="action-grid">
+        {details.role==='staff'?(
+         <>
+          <Btn variant="secondary" onClick={()=>void action('get_link',details)} loading={busy}><Link2 size={16}/> Show QR / Link</Btn>
+          <Btn variant="secondary" onClick={()=>void action('reset_pin',details)} loading={busy}><KeyRound size={16}/> Reset PIN</Btn>
+          <Btn variant="secondary" onClick={()=>void action('rotate_link',details)} loading={busy}><RefreshCw size={16}/> Regenerate QR</Btn>
+         </>
+        ):(
+         <Btn variant="secondary" onClick={()=>void action('admin_reset_password',details)} loading={busy}><KeyRound size={16}/> Reset Password</Btn>
+        )}
+        <Btn variant={details.status==='Active'?'danger':'secondary'} onClick={()=>void action('toggle',details)} loading={busy}><Shield size={16}/>{details.status==='Active'?'Deactivate Account':'Activate Account'}</Btn>
+       </div>
+      </div>
+     )}
+
+     {profileTab==='workspaces'&&(
+      <div className="checkbox-list" style={{maxHeight:320}}>
+       {units.map(u=>{
+        const mem=details.unit_memberships?.find(m=>m.unit_id===u.id&&m.status==='Active')
+        return <label className="check-member" key={u.id}>
+         <input type="checkbox" checked={Boolean(mem)} disabled={busy} onChange={async e=>{setBusy(true);try{const targetRole=details.role==='admin'?'unit_admin':details.role==='manager'?'manager':'staff';await api('set_unit_member',{unit_id:u.id,user_id:details.id,role:mem?.role||targetRole,status:e.target.checked?'Active':'Inactive'});toast.success(e.target.checked?`Added to ${u.name}`:`Removed from ${u.name}`);await query.invalidateQueries({queryKey:keys.profiles});setDetails(d=>d?{...d,unit_memberships:[...(d.unit_memberships||[]).filter(m=>m.unit_id!==u.id),{unit_id:u.id,role:mem?.role||targetRole,status:e.target.checked?'Active':'Inactive'}]}:d)}catch(err){toast.error((err as Error).message)}finally{setBusy(false)}}}/>
+         <span><strong>{u.name}</strong><small>{mem?`${mem.role} · Active`:'No access'}</small></span>
+        </label>
+       })}
+      </div>
+     )}
+
+     {profileTab==='timeline'&&(
+      <div>
+       <form onSubmit={saveNote} className="user-note-form" style={{marginTop:0}}>
+        <TextInput required value={note} placeholder="Add a profile note…" onChange={e=>setNote(e.target.value)}/>
+        <Select aria-label="Note visibility" value={notePrivacy} onChange={e=>setNotePrivacy(e.target.value)}><option value="User">User visible</option><option value="Admin">Admin only</option></Select>
+        <Btn loading={busy} type="submit">Add Note</Btn>
+       </form>
+       <div className="v33-user-timeline-filters">{['All','Notes','Activity'].map(f=><button type="button" key={f} className={timelineFilter===f?'active':''} onClick={()=>setTimelineFilter(f)}>{f}</button>)}</div>
+       <div className="user-timeline">
+        {userTimeline.filter(x=>timelineFilter==='All'||(timelineFilter==='Notes'?x.entry_type==='Note':x.entry_type!=='Note')).map(x=>(
+         <div key={x.id}><span className="tiny-timeline-dot"/><div><b>{x.entry_type}</b><p>{x.description}</p><small>{dateLabel(x.created_at)} · {x.visibility} · {users.find(u=>u.id===x.actor_id)?.full_name||'System'}</small></div></div>
+        ))}
+        {!userTimeline.length&&<p className="muted">No timeline entries yet.</p>}
+       </div>
+      </div>
+     )}
+    </div>
+   )}
+  </Surface>
   <Surface title="Edit User Profile" open={editOpen} onOpenChange={setEditOpen} footer={<><Btn variant="secondary" onClick={()=>setEditOpen(false)}>Cancel</Btn><Btn type="submit" form="edit-user-form" loading={busy}>Save Changes</Btn></>}><form id="edit-user-form" className="form-stack" onSubmit={saveEdit}><div className="form-grid"><Field label="Full Name"><TextInput required minLength={2} value={editUser.full_name} onChange={e=>setEditUser({...editUser,full_name:e.target.value})}/></Field><Field label="Phone"><TextInput type="tel" value={editUser.phone} onChange={e=>setEditUser({...editUser,phone:e.target.value})}/></Field><Field label="Alternate Phone"><TextInput type="tel" value={editUser.alternate_phone} onChange={e=>setEditUser({...editUser,alternate_phone:e.target.value})}/></Field><Field label="Designation"><TextInput value={editUser.designation} onChange={e=>setEditUser({...editUser,designation:e.target.value})}/></Field><Field label="Joining date"><TextInput type="date" value={editUser.joining_date} onChange={e=>setEditUser({...editUser,joining_date:e.target.value})}/></Field><Field label="Status"><Select value={editUser.status} onChange={e=>setEditUser({...editUser,status:e.target.value})}><option>Active</option><option>Inactive</option><option>Suspended</option></Select></Field><Field label="Department"><Select value={editUser.department_id} onChange={e=>setEditUser({...editUser,department_id:e.target.value})}><option value="">General</option>{departments.filter(d=>d.unit_id===(form.unit_id||unitId)).map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</Select></Field><Field label="Reporting Manager"><Select value={editUser.manager_id} onChange={e=>setEditUser({...editUser,manager_id:e.target.value})}><option value="">Not assigned</option>{users.filter(u=>u.id!==details?.id&&(u.role==='admin'||u.role==='manager')).map(u=><option key={u.id} value={u.id}>{u.full_name}</option>)}</Select></Field></div><Field label="Address"><TextArea rows={2} value={editUser.address} onChange={e=>setEditUser({...editUser,address:e.target.value})}/></Field></form></Surface>
   <Surface title="Staff Access QR" description="Scan this QR to open the personal dashboard. The PIN is separate." size="compact" open={qrOpen} onOpenChange={v=>{setQrOpen(v);if(!v){setTempSecret('');setQrToken('')}}}><div className="qr-print-area"><b>GLOBAL ERA TASKMS</b><h3>{qrName}</h3><p>{qrCode}</p><div className="qr-image">{qrToken&&<QRCodeSVG id="taskms-qr" value={qrLink(qrToken)} size={214} marginSize={2}/>}</div><small>Scan to access the Task Dashboard</small></div>{tempSecret&&tempKind==='pin'&&<div className="qr-private-pin"><small>Private temporary PIN — share separately, never print on the QR card</small><strong>{tempSecret}</strong><Btn variant="secondary" onClick={()=>copy(tempSecret)}><Copy size={15}/>Copy PIN</Btn></div>}<div className="qr-actions"><Btn variant="secondary" onClick={()=>copy(qrLink(qrToken))}><Copy size={16}/> Copy Link</Btn><Btn variant="secondary" onClick={downloadQR}><Download size={16}/> SVG</Btn><Btn variant="secondary" onClick={()=>window.print()}><Printer size={16}/> Print</Btn><Btn variant="secondary" onClick={()=>window.open(qrLink(qrToken),'_blank','noopener,noreferrer')}><ExternalLink size={16}/> Open</Btn></div></Surface>
   <Surface size="compact" title="Temporary credentials" open={Boolean(tempSecret)&&!qrOpen} onOpenChange={v=>!v&&setTempSecret('')}><div className="temporary-secret"><small>Copy this {tempKind} now. It will not be shown again.</small><strong>{tempSecret}</strong><Btn onClick={()=>copy(tempSecret)}><Copy size={16}/> Copy {tempKind==='pin'?'PIN':'Password'}</Btn></div></Surface>
