@@ -6,6 +6,7 @@ import {THEMES,useTheme} from '../lib/theme'
 import {useI18n,type I18nKey} from '../lib/i18n'
 import {GlobalSearch} from './GlobalSearch'
 import {SectionTabs} from './SectionTabs'
+import {NoticeBanner} from './NoticeBanner'
 import {useQueryClient,useQuery} from '@tanstack/react-query'
 import {useAuth} from '../lib/auth'
 import {useUnit} from '../lib/units'
@@ -157,6 +158,7 @@ export function Shell({children}:{children:ReactNode}){
         </div>
       </div>
     </header>
+    <NoticeBanner/>
     <main className="main-content"><SectionTabs/>{children}</main>
   </div>
   <nav className="bottom-nav" aria-label="Mobile navigation">

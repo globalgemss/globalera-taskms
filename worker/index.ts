@@ -1340,9 +1340,24 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const unitId = await mustUnit(body.unit_id)
       const id = crypto.randomUUID()
       const orgId = profile.org_id || 'org-global-era'
+      const hexOk = (v: unknown) => (typeof v === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(v.trim()) ? v.trim() : null)
+      const allowedStyles = new Set(['fixed', 'scroll', 'card', 'hidden'])
+      const displayStyle = allowedStyles.has(String(body.display_style || '')) ? String(body.display_style) : 'card'
+      const isActive = displayStyle === 'hidden' ? 0 : 1
       await env.DB.prepare(
-        'INSERT INTO taskms_notices (id, org_id, unit_id, title, message, priority, target_type, target_user_id, target_department_id, target_manager_id, start_date, end_date, is_active, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)'
-      ).bind(id, orgId, unitId, safeText(body.title, 180), safeText(body.message, 4000), body.priority || 'Normal', body.target_type || 'all', body.target_user_id || null, body.target_department_id || null, body.target_manager_id || null, body.start_date || null, body.end_date || null, myId, ts).run()
+        'INSERT INTO taskms_notices (id, org_id, unit_id, title, message, priority, target_type, target_user_id, target_department_id, target_manager_id, start_date, end_date, is_active, created_by, created_at, bg_color, text_color, display_style, project_id, start_time, end_time) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
+      ).bind(
+        id, orgId, unitId,
+        safeText(body.title, 180), safeText(body.message, 4000),
+        body.priority || 'Normal', body.target_type || 'all',
+        body.target_user_id || null, body.target_department_id || null, body.target_manager_id || null,
+        body.start_date || null, body.end_date || null,
+        isActive, myId, ts,
+        hexOk(body.bg_color), hexOk(body.text_color), displayStyle,
+        body.project_id ? String(body.project_id) : null,
+        body.start_time ? String(body.start_time).slice(0, 5) : null,
+        body.end_time ? String(body.end_time).slice(0, 5) : null,
+      ).run()
       return json({ id }, 200, req)
     }
     case 'toggle_notice': {
