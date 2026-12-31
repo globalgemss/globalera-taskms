@@ -2,13 +2,19 @@ import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAuth } from '../lib/auth'
 import { api, supabase } from '../lib/supabase'
-import { Badge, Btn, Card, Empty, Field, Loader, PageTitle, TextInput } from '../components/UI'
+import { Badge, Btn, Card, Empty, Field, Loader, PageTitle, SearchInput, TextInput } from '../components/UI'
 import { dateLabel, initials, when } from '../lib/utils'
 import { toast } from 'sonner'
-import { KeyRound, LockKeyhole, MessageSquare, Palette, ShieldCheck, Sparkles, Check } from 'lucide-react'
+import { KeyRound, LockKeyhole, MessageSquare, Palette, ShieldCheck, Sparkles, Check, Grid2x2, Table2, History } from 'lucide-react'
 import { THEMES, useTheme } from '../lib/theme'
 
 export function ActivityLog() {
+  const [search, setSearch] = useState('')
+  const [view, setView] = useState<'table' | 'cards'>(() => {
+    try { const v = localStorage.getItem('taskms_audit_view_v1'); if (v === 'cards' || v === 'table') return v } catch { /* ignore */ }
+    return 'table'
+  })
+  const changeView = (v: 'table' | 'cards') => { setView(v); try { localStorage.setItem('taskms_audit_view_v1', v) } catch { /* ignore */ } }
   const { data = [], isLoading } = useQuery({
     queryKey: ['audit'],
     queryFn: async () => {
@@ -17,27 +23,55 @@ export function ActivityLog() {
       return data || []
     },
   })
+  const filtered = data.filter((x: any) => [x.action, x.entity_type, x.entity_id || ''].join(' ').toLowerCase().includes(search.toLowerCase()))
   return (
     <div className="fade-in">
-      <PageTitle title="Activity Log" description="A traceable record of major system operations." />
+      <PageTitle title="Audit History" description="A traceable record of major system operations." />
       <Card className="list-panel">
-        {isLoading ? <Loader /> : data.length ? (
-          <div className="responsive-table">
-            <table>
-              <thead><tr><th>Action</th><th>Module</th><th>Time</th><th>Reference</th></tr></thead>
-              <tbody>
-                {data.map((x: any) => (
-                  <tr key={x.id}>
-                    <td><Badge value={x.action} /></td>
-                    <td>{x.entity_type}</td>
-                    <td>{when(x.created_at)}</td>
-                    <td className="mono">{x.entity_id?.slice(0, 8) || '—'}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+        <div className="list-toolbar">
+          <SearchInput value={search} onChange={setSearch} placeholder="Search action, module, or reference ID…" />
+          <div className="view-switch" role="tablist" aria-label="Audit view mode">
+            <button type="button" role="tab" aria-selected={view === 'cards'} className={view === 'cards' ? 'active' : ''} onClick={() => changeView('cards')}><Grid2x2 size={14} /><span>Cards</span></button>
+            <button type="button" role="tab" aria-selected={view === 'table'} className={view === 'table' ? 'active' : ''} onClick={() => changeView('table')}><Table2 size={14} /><span>Table</span></button>
           </div>
+        </div>
+        {isLoading ? <Loader /> : filtered.length ? (
+          view === 'cards' ? (
+            <div className="project-grid">
+              {filtered.map((x: any) => (
+                <div className="project-card-pro proj-tone-active" key={x.id}>
+                  <div className="task-card-pro-head">
+                    <span className="proj-folder-mini"><History size={15} /></span>
+                    <Badge value={x.action} />
+                  </div>
+                  <strong className="task-card-pro-title" style={{ cursor: 'default' }}>{x.entity_type}</strong>
+                  <div className="task-card-pro-foot">
+                    <small style={{ fontSize: 12, color: 'var(--ds-text-muted)' }}>{when(x.created_at)}</small>
+                    <span className="mono" style={{ fontSize: 11, color: 'var(--ds-text-muted)' }}>{x.entity_id?.slice(0, 8) || '—'}</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="responsive-table">
+              <table>
+                <thead><tr><th className="th-sn">SN</th><th>Action</th><th>Module</th><th>Time</th><th>Reference</th></tr></thead>
+                <tbody>
+                  {filtered.map((x: any, idx: number) => (
+                    <tr key={x.id} className="click-row">
+                      <td className="td-sn">{idx + 1}</td>
+                      <td><Badge value={x.action} /></td>
+                      <td><strong>{x.entity_type}</strong></td>
+                      <td>{when(x.created_at)}</td>
+                      <td className="mono">{x.entity_id?.slice(0, 8) || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
         ) : <Empty title="No activity events" />}
+        <div className="table-bottom">Showing {filtered.length} of {data.length} records</div>
       </Card>
     </div>
   )

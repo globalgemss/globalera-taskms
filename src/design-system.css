@@ -1715,3 +1715,28 @@ body {
   .msg3-mobile-chat .msg3-center { display: flex; }
   .msg3-mobile-chat .msg3-mobile-back { display: inline-flex; }
 }
+
+/* Premium Role-Tinted User Cards (Administration -> Team & Users) */
+.user-card-pro {
+  border-left: 3.5px solid var(--blue) !important;
+  transition: border-color .15s ease, box-shadow .15s ease, transform .15s ease;
+}
+.user-card-pro:hover {
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-md) !important;
+}
+.user-card-pro.user-tone-admin {
+  border-left-color: var(--blue) !important;
+  background: linear-gradient(180deg, rgba(50, 101, 238, .05) 0%, var(--ds-surface) 58%) !important;
+}
+.user-card-pro.user-tone-manager {
+  border-left-color: #d97706 !important;
+  background: linear-gradient(180deg, rgba(245, 158, 11, .06) 0%, var(--ds-surface) 58%) !important;
+}
+.user-card-pro.user-tone-staff {
+  border-left-color: #059669 !important;
+  background: linear-gradient(180deg, rgba(16, 185, 129, .05) 0%, var(--ds-surface) 58%) !important;
+}
+[data-theme="slate"] .user-card-pro.user-tone-admin   { background: linear-gradient(180deg, rgba(79, 140, 255, .10) 0%, var(--ds-surface) 60%) !important; }
+[data-theme="slate"] .user-card-pro.user-tone-manager { background: linear-gradient(180deg, rgba(245, 158, 11, .10) 0%, var(--ds-surface) 60%) !important; }
+[data-theme="slate"] .user-card-pro.user-tone-staff   { background: linear-gradient(180deg, rgba(16, 185, 129, .10) 0%, var(--ds-surface) 60%) !important; }
