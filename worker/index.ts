@@ -98,6 +98,8 @@ const TABLE_MAP: Record<string, string> = {
   task_elapsed_clocks: 'taskms_task_elapsed_clocks',
   staff_break_intervals: 'taskms_staff_break_intervals',
   work_achievements: 'taskms_work_achievements',
+  attendance: 'taskms_attendance',
+  leave_requests: 'taskms_leave_requests',
 }
 
 const ALLOWED_BOOL_COLS = new Set(['is_active', 'is_done', 'is_pinned', 'active'])
@@ -617,11 +619,15 @@ async function handleQuery(req: Request, env: Env): Promise<Response> {
       where.push(`id IN (${marks})`)
       params.push(...unitIds)
     } else if (
-      ['tasks', 'projects', 'notices', 'departments', 'recurring_rules', 'task_timers', 'work_plans', 'work_holidays', 'working_calendars', 'task_elapsed_clocks', 'staff_break_intervals', 'work_achievements'].includes(body.table)
+      ['tasks', 'projects', 'notices', 'departments', 'recurring_rules', 'task_timers', 'work_plans', 'work_holidays', 'working_calendars', 'task_elapsed_clocks', 'staff_break_intervals', 'work_achievements', 'attendance', 'leave_requests'].includes(body.table)
     ) {
       if (!needUnits()) return json({ data: [], total: 0 }, 200, req)
       where.push(`unit_id IN (${marks})`)
       params.push(...unitIds)
+      if ((body.table === 'attendance' || body.table === 'leave_requests') && profile.role === 'staff') {
+        where.push('user_id = ?')
+        params.push(profile.id)
+      }
     } else if (body.table === 'unit_memberships') {
       if (!needUnits()) return json({ data: [], total: 0 }, 200, req)
       where.push(`unit_id IN (${marks})`)
@@ -814,6 +820,11 @@ async function handleQuery(req: Request, env: Env): Promise<Response> {
         tasks: t ? { ...t, task_assignees: aMap.get(String(r.task_id)) || [] } : null,
       }
     }).filter((r) => unitIds === null || (r.work_plans && unitIds.includes(String((r.work_plans as { unit_id: string }).unit_id))))
+  } else if ((body.table === 'attendance' || body.table === 'leave_requests') && rows.length && sel.includes('profiles')) {
+    const userIds = uniqueIds(rows.map((r) => r.user_id))
+    const profs = await selectByIds(env, 'taskms_profiles', 'id', userIds, 'id, full_name, user_code')
+    const pMap = new Map(profs.map((p) => [String(p.id), { full_name: p.full_name, user_code: p.user_code }]))
+    rows = rows.map((r) => ({ ...r, profiles: pMap.get(String(r.user_id)) || null }))
   }
 
   return json({ data: rows, ...(total !== undefined ? { total } : {}) }, 200, req)
@@ -1489,6 +1500,71 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       }
       return json({ success: true }, 200, req)
     }
+    case 'admin_reset_password': {
+      adminOnly()
+      const uid = String(body.user_id || '')
+      const target = await env.DB.prepare('SELECT id, role, email FROM taskms_profiles WHERE id=?').bind(uid).first<{ id: string; role: string; email: string }>()
+      if (!target) throw new Error('User not found')
+      if (target.role === 'staff') throw new Error('Use Reset PIN for staff QR accounts')
+      const tempPassword = 'TaskMS#' + (1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 9000)) + '!' + randHex(2).toUpperCase()
+      const salt = randHex(18)
+      const hash = await pbkdf2Hash(tempPassword, salt)
+      await env.DB.prepare('UPDATE taskms_profiles SET password_hash=?, password_salt=?, token_valid_after=?, updated_at=? WHERE id=?')
+        .bind(hash, salt, Math.floor(Date.now() / 1000), ts, uid).run()
+      await addUserTimeline(env, uid, myId, 'Password Reset', 'Temporary password issued by administrator')
+      await addAudit(env, myId, 'PASSWORD_RESET', 'profile', uid)
+      return json({ temporary_password: tempPassword }, 200, req)
+    }
+    case 'clock_in': {
+      const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kathmandu' })
+      const existing = await env.DB.prepare('SELECT id, check_in_at FROM taskms_attendance WHERE user_id=? AND work_date=?').bind(myId, today).first<{ id: string; check_in_at: string }>()
+      if (existing) return json({ attendance: existing, already: true }, 200, req)
+      const unitId = await mustUnit(body.unit_id)
+      await canView(unitId)
+      const id = crypto.randomUUID()
+      await env.DB.prepare("INSERT INTO taskms_attendance (id, unit_id, user_id, work_date, check_in_at, status, notes, created_at) VALUES (?,?,?,?,?,'Present',?,?)")
+        .bind(id, unitId, myId, today, ts, safeText(body.notes, 300) || null, ts).run()
+      return json({ attendance: { id, work_date: today, check_in_at: ts } }, 200, req)
+    }
+    case 'clock_out': {
+      const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kathmandu' })
+      const existing = await env.DB.prepare('SELECT id, check_in_at, check_out_at FROM taskms_attendance WHERE user_id=? AND work_date=?').bind(myId, today).first<{ id: string; check_in_at: string; check_out_at: string | null }>()
+      if (!existing) throw new Error('Please check in first')
+      if (existing.check_out_at) return json({ attendance: existing, already: true }, 200, req)
+      const mins = Math.max(0, Math.round((Date.now() - new Date(existing.check_in_at).getTime()) / 60000))
+      await env.DB.prepare('UPDATE taskms_attendance SET check_out_at=?, worked_minutes=? WHERE id=?').bind(ts, mins, existing.id).run()
+      return json({ attendance: { id: existing.id, check_out_at: ts, worked_minutes: mins } }, 200, req)
+    }
+    case 'request_leave': {
+      const unitId = await mustUnit(body.unit_id)
+      await canView(unitId)
+      const start = String(body.start_date || '')
+      const end = String(body.end_date || start)
+      const reason = safeText(body.reason, 1000)
+      const leaveType = ['Casual', 'Sick', 'Annual', 'Unpaid', 'Other'].includes(String(body.leave_type)) ? String(body.leave_type) : 'Casual'
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end) || end < start) throw new Error('Valid leave date range required')
+      if (reason.length < 3) throw new Error('Please provide a reason for leave')
+      const id = crypto.randomUUID()
+      await env.DB.prepare("INSERT INTO taskms_leave_requests (id, unit_id, user_id, leave_type, start_date, end_date, reason, status, created_at) VALUES (?,?,?,?,?,?,?,'Pending',?)")
+        .bind(id, unitId, myId, leaveType, start, end, reason, ts).run()
+      await addAudit(env, myId, 'LEAVE_REQUESTED', 'leave', id, { unit_id: unitId, start, end, leaveType })
+      return json({ leave: { id, status: 'Pending' } }, 200, req)
+    }
+    case 'decide_leave': {
+      const id = String(body.leave_id || '')
+      const lv = await env.DB.prepare('SELECT id, unit_id, user_id, status FROM taskms_leave_requests WHERE id=?').bind(id).first<{ id: string; unit_id: string; user_id: string; status: string }>()
+      if (!lv) throw new Error('Leave request not found')
+      await canManage(lv.unit_id)
+      if (lv.user_id === myId && profile.role !== 'admin') throw new Error('Cannot approve your own leave request')
+      const decision = String(body.decision || '')
+      if (!['Approved', 'Rejected'].includes(decision)) throw new Error('Decision must be Approved or Rejected')
+      const remarks = safeText(body.remarks, 500) || null
+      await env.DB.prepare('UPDATE taskms_leave_requests SET status=?, reviewed_by=?, reviewed_at=?, remarks=? WHERE id=?')
+        .bind(decision, myId, ts, remarks, id).run()
+      await notifyUsers(env, [lv.user_id], `Leave ${decision}`, remarks || `Your leave request was ${decision.toLowerCase()}.`)
+      await addAudit(env, myId, `LEAVE_${decision.toUpperCase()}`, 'leave', id, { remarks })
+      return json({ success: true }, 200, req)
+    }
     case 'mark_notification_read': {
       await env.DB.prepare('UPDATE taskms_notifications SET read_at=? WHERE id=? AND user_id=?').bind(ts, String(body.notification_id), myId).run()
       return json({ success: true }, 200, req)
@@ -1576,8 +1652,44 @@ export default {
     } catch (e) {
       const msg = (e as Error)?.message || 'Server error'
       console.error(JSON.stringify({ level: 'error', path: url.pathname, error: msg }))
-      const status = /unauthorized|expired|revoked|invalid/i.test(msg) ? 401 : /admin|manager|permission|not permitted|not a member|not authorized/i.test(msg) ? 403 : 400
+      const status = /^(Unauthorized|Session expired|Session revoked|Account inactive|Invalid token|Invalid signature|Invalid login)/i.test(msg)
+        ? 401
+        : /(Admin access|Manager access|Manager or Admin|permission|not permitted|not a member|not authorized|no access)/i.test(msg)
+        ? 403
+        : 400
       return err(msg, status, req)
     }
+  },
+  async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil((async () => {
+      try {
+        const ts = nowIso()
+        const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kathmandu' })
+        const due = await env.DB.prepare('SELECT * FROM taskms_recurring_rules WHERE active=1 AND next_run <= ?').bind(today).all<Record<string, unknown>>()
+        let created = 0
+        for (const r of due.results || []) {
+          const already = await env.DB.prepare('SELECT 1 FROM taskms_recurring_runs WHERE rule_id=? AND run_date=?').bind(String(r.id), today).first()
+          if (already) continue
+          const taskId = crypto.randomUUID()
+          const taskNo = await nextCode(env, 'task_no', 'TSK')
+          const d = new Date(`${String(r.next_run)}T12:00:00Z`)
+          if (r.frequency === 'Daily') d.setUTCDate(d.getUTCDate() + 1)
+          else if (r.frequency === 'Weekly') d.setUTCDate(d.getUTCDate() + 7)
+          else d.setUTCMonth(d.getUTCMonth() + 1)
+          await env.DB.batch([
+            env.DB.prepare("INSERT INTO taskms_tasks (id, unit_id, task_no, title, description, priority, status, progress, start_date, due_date, created_by, supervisor_id, created_at, updated_at) VALUES (?,?,?,?,?,?,'Assigned',0,?,?,?,?,?,?)")
+              .bind(taskId, String(r.unit_id), taskNo, String(r.title), String(r.description || ''), String(r.priority || 'Normal'), today, today, String(r.created_by || 'admin-0001'), String(r.created_by || 'admin-0001'), ts, ts),
+            env.DB.prepare('INSERT INTO taskms_task_assignees (id, task_id, user_id, assigned_by, progress, created_at) VALUES (?,?,?,?,0,?)')
+              .bind(crypto.randomUUID(), taskId, String(r.assignee_id), String(r.created_by || 'admin-0001'), ts),
+            env.DB.prepare('INSERT INTO taskms_recurring_runs (rule_id, run_date, task_id, created_at) VALUES (?,?,?,?)').bind(String(r.id), today, taskId, ts),
+            env.DB.prepare('UPDATE taskms_recurring_rules SET next_run=? WHERE id=?').bind(d.toISOString().slice(0, 10), String(r.id)),
+          ])
+          created++
+        }
+        console.log(JSON.stringify({ level: 'info', cron: 'recurring_rules', date: today, created }))
+      } catch (e) {
+        console.error(JSON.stringify({ level: 'error', cron: 'recurring_rules', error: (e as Error)?.message }))
+      }
+    })())
   },
 } satisfies ExportedHandler<Env>
