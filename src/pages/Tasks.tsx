@@ -210,19 +210,56 @@ export default function Tasks(){
  <Surface
   open={Boolean(preview)}
   onOpenChange={v=>{if(!v)setPreview(null)}}
-  title={preview?`${preview.task.task_no} · ${preview.task.title}`:'Task Details'}
-  description={preview?`Status: ${isOverdue(preview.task)?'Overdue':preview.task.status} · Priority: ${preview.task.priority}`:undefined}
-  footer={preview?<><Btn variant="secondary" type="button" onClick={()=>setPreview(null)}><X size={15}/> Close</Btn><Btn type="button" onClick={()=>{const id=preview.task.id;setPreview(null);nav(`/tasks/${id}`)}}>Open Full Details & Timer <ChevronRight size={15}/></Btn></>:undefined}
+  size={preview?.focus==='overview'?'form':'compact'}
+  title={preview&&focusMeta?(preview.focus==='overview'?`${preview.task.task_no} · ${preview.task.title}`:`${focusMeta.label} · ${preview.task.task_no}`):'Task Details'}
+  description={preview?(preview.focus==='overview'?`Status: ${isOverdue(preview.task)?'Overdue':preview.task.status} · Priority: ${preview.task.priority}`:preview.task.title):undefined}
+  footer={preview?<><Btn variant="secondary" type="button" onClick={()=>setPreview(null)}><X size={15}/> Close</Btn>{preview.focus==='project'&&preview.task.project_id?<Btn type="button" onClick={()=>{const pid=preview.task.project_id!;setPreview(null);nav(`/projects/${pid}`)}}>Open Project <ChevronRight size={15}/></Btn>:null}<Btn type="button" onClick={()=>{const id=preview.task.id;setPreview(null);nav(`/tasks/${id}`)}}>Open Task <ChevronRight size={15}/></Btn></>:undefined}
  >
-  {preview&&focusMeta&&(
-   <div>
-    <div className="qv-focus-banner">
-     <div className="qv-focus-icon"><FocusIcon size={18}/></div>
-     <div style={{minWidth:0}}>
-      <small>{focusMeta.label}</small>
-      <strong>{focusMeta.value}</strong>
+  {preview&&preview.focus==='project'&&(
+   <div className="qv-grid" style={{gridTemplateColumns:'1fr'}}>
+    <div className="qv-cell"><small><FolderKanban size={13}/> Project Name</small><b>{preview.task.projects?.name||'General / No project linked'}</b></div>
+    <div className="qv-cell"><small><ListTodo size={13}/> Task</small><b>{preview.task.task_no} · {preview.task.title}</b></div>
+   </div>
+  )}
+  {preview&&preview.focus==='assignee'&&(
+   <div className="form-stack">
+    {(preview.task.task_assignees||[]).length?(preview.task.task_assignees||[]).map(a=>(
+     <div key={a.user_id} className="qv-cell" style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:12}}>
+      <span className="assignee-chip"><b className="assignee-chip-dot">{taskInitial(a.profiles?.full_name)}</b><span style={{fontSize:14,fontWeight:600,color:'var(--ds-text)'}}>{a.profiles?.full_name||'Team member'}</span></span>
+      <div className="progress-inline" style={{minWidth:96}}><span><i style={{width:`${a.progress||0}%`}}/></span><small>{a.progress||0}%</small></div>
      </div>
+    )):<div className="qv-desc">No staff assigned to this task yet.</div>}
+   </div>
+  )}
+  {preview&&preview.focus==='due'&&(
+   <div className="qv-grid">
+    <div className="qv-cell"><small><CalendarClock size={13}/> Start Date</small><b>{preview.task.start_date?dateLabel(preview.task.start_date):'Not set'}</b></div>
+    <div className="qv-cell"><small><CalendarClock size={13}/> Due Date</small><b className={isOverdue(preview.task)?'due-overdue':''}>{dateLabel(preview.task.due_date)}</b></div>
+    <div className="qv-cell"><small><Clock3 size={13}/> Due Time</small><b>{preview.task.due_time||'End of day'}</b></div>
+    <div className="qv-cell"><small><Flag size={13}/> Deadline Status</small><b><Badge value={isOverdue(preview.task)?'Overdue':preview.task.status==='Completed'?'Completed':'On Track'}/></b></div>
+   </div>
+  )}
+  {preview&&preview.focus==='time'&&(
+   <div>
+    <TaskClockStrip task={preview.task} timers={timers} compact/>
+    <div className="qv-grid" style={{marginBottom:0}}>
+     <div className="qv-cell"><small><Timer size={13}/> Estimated</small><b>{preview.task.estimated_minutes||0} min</b></div>
+     <div className="qv-cell"><small><Clock3 size={13}/> Logged Active</small><b>{compactTime(previewSecs)}</b></div>
     </div>
+   </div>
+  )}
+  {preview&&preview.focus==='desc'&&(
+   <div className="qv-desc">{preview.task.description||'No description has been added for this task yet.'}</div>
+  )}
+  {preview&&preview.focus==='priority'&&(
+   <div className="qv-grid" style={{gridTemplateColumns:'1fr 1fr'}}>
+    <div className="qv-cell"><small><Flag size={13}/> Priority</small><b><Badge value={preview.task.priority}/></b></div>
+    <div className="qv-cell"><small><CheckCircle2 size={13}/> Status</small><b><Badge value={isOverdue(preview.task)?'Overdue':preview.task.status}/></b></div>
+    <div className="qv-cell" style={{gridColumn:'1 / -1'}}><small>Overall Progress</small><div className="progress-inline" style={{marginTop:6}}><span><i style={{width:`${preview.task.progress}%`}}/></span><small>{preview.task.progress}%</small></div></div>
+   </div>
+  )}
+  {preview&&preview.focus==='overview'&&focusMeta&&(
+   <div>
     <TaskClockStrip task={preview.task} timers={timers} compact/>
     <div className="qv-grid">
      <div className="qv-cell"><small><FolderKanban size={13}/> Project</small><b>{preview.task.projects?.name||'General'}</b></div>

@@ -172,16 +172,50 @@ export default function Projects(){
   <Surface
    open={Boolean(preview)}
    onOpenChange={v=>{if(!v)setPreview(null)}}
-   title={pvRow?`${pvRow.project.project_no} · ${pvRow.project.name}`:'Project Details'}
-   description={pvRow?`${unitName(pvRow.project.unit_id)} · ${pvRow.project.status}`:undefined}
+   size={preview?.focus==='overview'?'form':'compact'}
+   title={pvRow&&focusMeta?(preview?.focus==='overview'?`${pvRow.project.project_no} · ${pvRow.project.name}`:`${focusMeta.label} · ${pvRow.project.project_no}`):'Project Details'}
+   description={pvRow?(preview?.focus==='overview'?`${unitName(pvRow.project.unit_id)} · ${pvRow.project.status}`:pvRow.project.name):undefined}
    footer={pvRow?<><Btn variant="secondary" type="button" onClick={()=>setPreview(null)}><X size={15}/> Close</Btn><Btn type="button" onClick={()=>{const id=pvRow.project.id;setPreview(null);nav('/projects/'+id)}}>Open Project & Chat <ChevronRight size={15}/></Btn></>:undefined}
   >
-   {pvRow&&focusMeta&&(
+   {pvRow&&preview?.focus==='unit'&&(
+    <div className="qv-grid" style={{gridTemplateColumns:'1fr'}}>
+     <div className="qv-cell"><small><Building2 size={13}/> Workspace</small><b>{unitName(pvRow.project.unit_id)}</b></div>
+     <div className="qv-cell"><small><Flag size={13}/> Status</small><b><Badge value={pvRow.project.status}/></b></div>
+    </div>
+   )}
+   {pvRow&&preview?.focus==='tasks'&&(
+    <div className="form-stack" style={{maxHeight:300,overflowY:'auto'}}>
+     {tasks.filter(t=>t.project_id===pvRow.project.id).length?tasks.filter(t=>t.project_id===pvRow.project.id).map(t=>(
+      <button key={t.id} type="button" className="qv-cell" style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:10,textAlign:'left',cursor:'pointer',width:'100%'}} onClick={()=>{setPreview(null);nav(`/tasks/${t.id}`)}}>
+       <span style={{minWidth:0}}>
+        <b style={{display:'block',overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{t.title}</b>
+        <small style={{margin:0}}>{t.task_no}</small>
+       </span>
+       <Badge value={t.status}/>
+      </button>
+     )):<div className="qv-desc">No tasks linked to this project yet.</div>}
+    </div>
+   )}
+   {pvRow&&preview?.focus==='progress'&&(
+    <div className="qv-grid">
+     <div className="qv-cell" style={{gridColumn:'1 / -1'}}><small><CheckCircle2 size={13}/> Completion</small><div className="progress-inline" style={{marginTop:6}}><span><i style={{width:`${pvRow.pct}%`}}/></span><small>{pvRow.pct}%</small></div></div>
+     <div className="qv-cell"><small>Total Tasks</small><b>{pvRow.total}</b></div>
+     <div className="qv-cell"><small>In Progress</small><b>{pvRow.active}</b></div>
+     <div className="qv-cell"><small>Completed</small><b>{pvRow.completed}</b></div>
+     <div className="qv-cell"><small>Remaining</small><b>{Math.max(0,pvRow.total-pvRow.completed)}</b></div>
+    </div>
+   )}
+   {pvRow&&preview?.focus==='date'&&(
+    <div className="qv-grid">
+     <div className="qv-cell"><small><CalendarDays size={13}/> Created Date</small><b>{dateLabel(pvRow.project.created_at)}</b></div>
+     <div className="qv-cell"><small><FolderKanban size={13}/> Project ID</small><b>{pvRow.project.project_no}</b></div>
+    </div>
+   )}
+   {pvRow&&preview?.focus==='desc'&&(
+    <div className="qv-desc">{pvRow.project.description||'No description added for this project yet.'}</div>
+   )}
+   {pvRow&&preview?.focus==='overview'&&focusMeta&&(
     <div>
-     <div className="qv-focus-banner">
-      <div className="qv-focus-icon"><FocusIcon size={18}/></div>
-      <div style={{minWidth:0}}><small>{focusMeta.label}</small><strong>{focusMeta.value}</strong></div>
-     </div>
      <div className="qv-grid">
       <div className="qv-cell"><small><Building2 size={13}/> Workspace</small><b>{unitName(pvRow.project.unit_id)}</b></div>
       <div className="qv-cell"><small><Flag size={13}/> Status</small><b><Badge value={pvRow.project.status}/></b></div>
