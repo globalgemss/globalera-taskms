@@ -124,11 +124,23 @@ export default function Documents() {
 
   const { data, isLoading, error } = useQuery({
     queryKey: ['drive_list'],
-    queryFn: () => api<{ folders: DriveFolder[]; files: DriveFile[] }>('drive_list'),
+    queryFn: () => api<{ folders: DriveFolder[]; files: DriveFile[]; my_personal_folder_id?: string }>('drive_list'),
   })
 
   const refresh = () => qc.invalidateQueries({ queryKey: ['drive_list'] })
-  const allFolders = data?.folders || []
+  const myPersonalId = data?.my_personal_folder_id || null
+  const isAdmin = profile?.role === 'admin'
+  const isManager = profile?.role === 'manager' || isAdmin
+
+  // For non-Admins, present their personal folder directly at root as "My Drive" and hide the "Staff Drive" container
+  const rawFolders = data?.folders || []
+  const staffRootId = !isAdmin ? rawFolders.find((f) => !f.parent_id && f.name === 'Staff Drive')?.id || null : null
+  const allFolders = useMemo(() => {
+    if (isAdmin) return rawFolders
+    return rawFolders
+      .filter((f) => f.id !== staffRootId)
+      .map((f) => (f.id === myPersonalId ? { ...f, parent_id: null, name: lang === 'ne' ? 'मेरो ड्राइभ' : 'My Drive' } : f))
+  }, [rawFolders, isAdmin, staffRootId, myPersonalId, lang])
   const allFiles = data?.files || []
   const trashCount = useMemo(
     () => allFolders.filter((f) => Boolean(f.archived_at)).length + allFiles.filter((f) => Boolean(f.archived_at)).length,
@@ -136,8 +148,8 @@ export default function Documents() {
   )
   const folderMap = useMemo(() => new Map(allFolders.map((f) => [f.id, f])), [allFolders])
   const currentFolder = currentFolderId ? folderMap.get(currentFolderId) || null : null
-  const isAdmin = profile?.role === 'admin'
-  const isManager = profile?.role === 'manager' || isAdmin
+  const inMyDriveTree = !isAdmin && currentFolder?.visibility === 'personal'
+  const canCreateFolderHere = isManager || inMyDriveTree
   const canUploadHere = isManager || currentFolder?.visibility === 'team_upload' || currentFolder?.visibility === 'personal'
 
   const breadcrumbs = useMemo(() => {
@@ -264,8 +276,8 @@ export default function Documents() {
         description={lang === 'ne' ? 'Windows Explorer जस्तै Views, Live Thumbnail, Preview Pane र R2 सुरक्षित Storage' : 'Explorer-style views, live thumbnails, Preview & Details panes on R2'}
         action={
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            {isManager && (
-              <Btn variant="secondary" onClick={() => { setFolderForm({ id: '', name: '', color: '#2563eb', visibility: currentFolder?.visibility || 'team_upload' }); setFolderModal(true) }}>
+            {canCreateFolderHere && (
+              <Btn variant="secondary" onClick={() => { setFolderForm({ id: '', name: '', color: '#2563eb', visibility: inMyDriveTree ? 'personal' : (currentFolder?.visibility || 'team_upload') }); setFolderModal(true) }}>
                 <FolderPlus size={16} /> New Folder
               </Btn>
             )}
@@ -379,8 +391,8 @@ export default function Documents() {
                               <Star size={13} fill={f.is_starred ? '#f59e0b' : 'none'} style={{ color: f.is_starred ? '#f59e0b' : undefined }} />
                             </button>
                           )}
-                          {isManager && !f.archived_at && <button type="button" className="tbl-icon-btn" title="Rename / Settings" aria-label={`Edit folder ${f.name}`} onClick={() => { setFolderForm({ id: f.id, name: f.name, color: f.color, visibility: f.visibility }); setFolderModal(true) }}><Edit3 size={13} /></button>}
-                          {isManager && <button type="button" className="tbl-icon-btn" title={f.archived_at ? 'Restore Folder' : 'Move to Trash'} aria-label={`${f.archived_at ? 'Restore' : 'Delete'} folder ${f.name}`} onClick={(e) => void trashFolder(f, e)}>{f.archived_at ? <RotateCcw size={13} /> : <Trash2 size={13} />}</button>}
+                          {(isManager || (f.visibility === 'personal' && f.id !== myPersonalId)) && !f.archived_at && <button type="button" className="tbl-icon-btn" title="Rename / Settings" aria-label={`Edit folder ${f.name}`} onClick={() => { setFolderForm({ id: f.id, name: f.name, color: f.color, visibility: f.visibility }); setFolderModal(true) }}><Edit3 size={13} /></button>}
+                          {(isManager || (f.visibility === 'personal' && f.id !== myPersonalId)) && <button type="button" className="tbl-icon-btn" title={f.archived_at ? 'Restore Folder' : 'Move to Trash'} aria-label={`${f.archived_at ? 'Restore' : 'Delete'} folder ${f.name}`} onClick={(e) => void trashFolder(f, e)}>{f.archived_at ? <RotateCcw size={13} /> : <Trash2 size={13} />}</button>}
                           {isManager && f.archived_at && <button type="button" className="tbl-icon-btn" title="Delete Forever" aria-label={`Permanently delete folder ${f.name}`} style={{ color: 'var(--ds-danger-fg)' }} onClick={() => void deleteForever('folder', f.id, f.name)}><Trash2 size={13} /></button>}
                         </div>
                       </div>
@@ -567,14 +579,16 @@ export default function Documents() {
       <Surface open={folderModal} onOpenChange={setFolderModal} size="compact" title={folderForm.id ? 'Folder Settings' : 'Create New Folder'} footer={<><Btn variant="secondary" onClick={() => setFolderModal(false)}>Cancel</Btn><Btn form="df-form" type="submit" loading={busy}>Save Folder</Btn></>}>
         <form id="df-form" className="form-stack" onSubmit={saveFolder}>
           <Field label="Folder Name *"><TextInput required value={folderForm.name} onChange={(e) => setFolderForm({ ...folderForm, name: e.target.value })} placeholder="e.g. Batch 2083 Documents" /></Field>
-          <Field label="Permission Rule">
-            <Select value={folderForm.visibility} onChange={(e) => setFolderForm({ ...folderForm, visibility: e.target.value as Visibility })}>
-              {isAdmin && <option value="admin">Admin Only (Private)</option>}
-              <option value="manager">Admin + Manager</option>
-              <option value="team_view">All Staff — View Only</option>
-              <option value="team_upload">All Staff — Can Upload</option>
-            </Select>
-          </Field>
+          {isManager && !inMyDriveTree && (
+            <Field label="Permission Rule">
+              <Select value={folderForm.visibility} onChange={(e) => setFolderForm({ ...folderForm, visibility: e.target.value as Visibility })}>
+                {isAdmin && <option value="admin">Admin Only (Private)</option>}
+                <option value="manager">Admin + Manager</option>
+                <option value="team_view">All Staff — View Only</option>
+                <option value="team_upload">All Staff — Can Upload</option>
+              </Select>
+            </Field>
+          )}
           <Field label="Folder Color">
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               {FOLDER_COLORS.map((c) => <button key={c} type="button" className={`trello-swatch ${folderForm.color === c ? 'active' : ''}`} style={{ background: c }} onClick={() => setFolderForm({ ...folderForm, color: c })} />)}

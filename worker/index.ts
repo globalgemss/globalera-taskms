@@ -2645,8 +2645,7 @@ Topic: """${topic}"""`
           ).bind(crypto.randomUUID(), orgId, d.name, d.color, d.visibility, myId, ts, ts).run()
         }
       }
-      // Always ensure "Staff Drive" + caller's own personal folder exist
-      await ensurePersonalDriveFolder(env, orgId, myId, profile.full_name, String(profile.user_code || ''), ts)
+      const myPersonalId = await ensurePersonalDriveFolder(env, orgId, myId, profile.full_name, String(profile.user_code || ''), ts)
       const canSeeFolder = (f: Record<string, unknown>) => {
         const v = String(f.visibility || 'team_view')
         if (profile.role === 'admin') return true
@@ -2664,23 +2663,31 @@ Topic: """${topic}"""`
         if (!fi.folder_id) return true
         return visibleFolderIds.has(String(fi.folder_id))
       })
-      return json({ folders: allFolders, files: allFiles }, 200, req)
+      return json({ folders: allFolders, files: allFiles, my_personal_folder_id: myPersonalId }, 200, req)
     }
     case 'drive_create_folder': {
-      managerOnly()
       const orgId = profile.org_id || 'org-global-era'
       const name = safeText(body.name, 100)
       if (name.length < 2) throw new Error('Folder name is required')
-      const rawVis = String(body.visibility || 'team_view')
-      const visibility = ['admin', 'manager', 'team_view', 'team_upload'].includes(rawVis) ? rawVis : 'team_view'
+      const parentId = body.parent_id ? String(body.parent_id) : null
+      let rawVis = String(body.visibility || 'team_view')
+      if (parentId) {
+        const parent = await env.DB.prepare('SELECT id, visibility, created_by FROM taskms_drive_folders WHERE id=? AND org_id=?').bind(parentId, orgId).first<{ id: string; visibility: string; created_by: string | null }>()
+        if (!parent) throw new Error('Parent folder not found')
+        const isOwnPersonalParent = parent.visibility === 'personal' && String(parent.created_by) === myId
+        if (profile.role === 'staff') {
+          if (!isOwnPersonalParent) throw new Error('Staff can only create folders inside My Drive')
+          rawVis = 'personal'
+        } else {
+          if (profile.role !== 'admin' && parent.visibility === 'admin') throw new Error('Access denied to Admin-Only folder')
+          if (isOwnPersonalParent) rawVis = 'personal'
+        }
+      } else if (profile.role === 'staff') {
+        throw new Error('Staff can only create folders inside My Drive')
+      }
+      const visibility = ['admin', 'manager', 'team_view', 'team_upload', 'personal'].includes(rawVis) ? rawVis : 'team_view'
       if (profile.role !== 'admin' && visibility === 'admin') throw new Error('Only Admin can create Admin-Only folders')
       const color = /^#[0-9a-fA-F]{6}$/.test(String(body.color || '')) ? String(body.color) : '#2563eb'
-      const parentId = body.parent_id ? String(body.parent_id) : null
-      if (parentId) {
-        const parent = await env.DB.prepare('SELECT id, visibility FROM taskms_drive_folders WHERE id=? AND org_id=?').bind(parentId, orgId).first<{ id: string; visibility: string }>()
-        if (!parent) throw new Error('Parent folder not found')
-        if (profile.role !== 'admin' && parent.visibility === 'admin') throw new Error('Access denied to Admin-Only folder')
-      }
       const id = crypto.randomUUID()
       await env.DB.prepare(
         'INSERT INTO taskms_drive_folders (id, org_id, parent_id, name, color, visibility, is_starred, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,0,?,?,?)'
@@ -2688,11 +2695,12 @@ Topic: """${topic}"""`
       return json({ id, name }, 200, req)
     }
     case 'drive_update_folder': {
-      managerOnly()
       const orgId = profile.org_id || 'org-global-era'
       const id = String(body.id || '')
       const cur = await env.DB.prepare('SELECT * FROM taskms_drive_folders WHERE id=? AND org_id=?').bind(id, orgId).first<Record<string, unknown>>()
       if (!cur) throw new Error('Folder not found')
+      const isOwnPersonal = String(cur.visibility) === 'personal' && String(cur.created_by) === myId
+      if (profile.role === 'staff' && !isOwnPersonal) throw new Error('You can only edit folders inside My Drive')
       if (profile.role !== 'admin' && cur.visibility === 'admin') throw new Error('Admin-Only folder')
       const sets: string[] = []
       const params: unknown[] = []
