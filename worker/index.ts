@@ -2582,6 +2582,140 @@ Topic: """${topic}"""`
       await addTimeline(env, taskId, myId, 'Created from Template', `Template: ${tpl.name}`)
       return json({ task: { id: taskId, task_no: taskNo } }, 200, req)
     }
+
+    // ========== DOCUMENT DRIVE (NESTED FOLDERS + R2 FILES + SUPER PERMISSIONS) ==========
+    case 'drive_list': {
+      const orgId = profile.org_id || 'org-global-era'
+      const cnt = await env.DB.prepare('SELECT COUNT(*) AS c FROM taskms_drive_folders WHERE org_id=?').bind(orgId).first<{ c: number }>()
+      if ((cnt?.c ?? 0) === 0) {
+        const defaults = [
+          { name: 'CTEVT (4208)', color: '#d97706', visibility: 'manager' },
+          { name: 'Caregiver Training', color: '#059669', visibility: 'team_upload' },
+          { name: 'Silai & Parlour', color: '#db2777', visibility: 'team_upload' },
+          { name: 'Admin & Legal', color: '#142b4c', visibility: 'admin' },
+          { name: 'HR & Staff', color: '#4f46e5', visibility: 'admin' },
+        ]
+        for (const d of defaults) {
+          await env.DB.prepare(
+            'INSERT INTO taskms_drive_folders (id, org_id, parent_id, name, color, visibility, is_starred, created_by, created_at, updated_at) VALUES (?,?,NULL,?,?,?,0,?,?,?)'
+          ).bind(crypto.randomUUID(), orgId, d.name, d.color, d.visibility, myId, ts, ts).run()
+        }
+      }
+      const canSeeVis = (v: string) => {
+        if (profile.role === 'admin') return true
+        if (profile.role === 'manager') return v !== 'admin'
+        return v === 'team_view' || v === 'team_upload'
+      }
+      const [fRes, fiRes] = await Promise.all([
+        env.DB.prepare('SELECT * FROM taskms_drive_folders WHERE org_id=? ORDER BY is_starred DESC, name').bind(orgId).all<Record<string, unknown>>(),
+        env.DB.prepare('SELECT * FROM taskms_drive_files WHERE org_id=? ORDER BY is_starred DESC, created_at DESC LIMIT 500').bind(orgId).all<Record<string, unknown>>(),
+      ])
+      const allFolders = (fRes.results || []).filter((f) => canSeeVis(String(f.visibility || 'team_view')))
+      const visibleFolderIds = new Set(allFolders.map((f) => String(f.id)))
+      const allFiles = (fiRes.results || []).filter((fi) => {
+        if (!fi.folder_id) return true
+        return visibleFolderIds.has(String(fi.folder_id))
+      })
+      return json({ folders: allFolders, files: allFiles }, 200, req)
+    }
+    case 'drive_create_folder': {
+      managerOnly()
+      const orgId = profile.org_id || 'org-global-era'
+      const name = safeText(body.name, 100)
+      if (name.length < 2) throw new Error('Folder name is required')
+      const rawVis = String(body.visibility || 'team_view')
+      const visibility = ['admin', 'manager', 'team_view', 'team_upload'].includes(rawVis) ? rawVis : 'team_view'
+      if (profile.role !== 'admin' && visibility === 'admin') throw new Error('Only Admin can create Admin-Only folders')
+      const color = /^#[0-9a-fA-F]{6}$/.test(String(body.color || '')) ? String(body.color) : '#2563eb'
+      const parentId = body.parent_id ? String(body.parent_id) : null
+      if (parentId) {
+        const parent = await env.DB.prepare('SELECT id, visibility FROM taskms_drive_folders WHERE id=? AND org_id=?').bind(parentId, orgId).first<{ id: string; visibility: string }>()
+        if (!parent) throw new Error('Parent folder not found')
+        if (profile.role !== 'admin' && parent.visibility === 'admin') throw new Error('Access denied to Admin-Only folder')
+      }
+      const id = crypto.randomUUID()
+      await env.DB.prepare(
+        'INSERT INTO taskms_drive_folders (id, org_id, parent_id, name, color, visibility, is_starred, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,0,?,?,?)'
+      ).bind(id, orgId, parentId, name, color, visibility, myId, ts, ts).run()
+      return json({ id, name }, 200, req)
+    }
+    case 'drive_update_folder': {
+      managerOnly()
+      const orgId = profile.org_id || 'org-global-era'
+      const id = String(body.id || '')
+      const cur = await env.DB.prepare('SELECT * FROM taskms_drive_folders WHERE id=? AND org_id=?').bind(id, orgId).first<Record<string, unknown>>()
+      if (!cur) throw new Error('Folder not found')
+      if (profile.role !== 'admin' && cur.visibility === 'admin') throw new Error('Admin-Only folder')
+      const sets: string[] = []
+      const params: unknown[] = []
+      if (Object.hasOwn(body, 'name')) { sets.push('name=?'); params.push(safeText(body.name, 100) || cur.name) }
+      if (Object.hasOwn(body, 'color') && /^#[0-9a-fA-F]{6}$/.test(String(body.color))) { sets.push('color=?'); params.push(String(body.color)) }
+      if (Object.hasOwn(body, 'visibility')) {
+        const v = String(body.visibility)
+        if (!['admin', 'manager', 'team_view', 'team_upload'].includes(v)) throw new Error('Invalid visibility')
+        if (profile.role !== 'admin' && v === 'admin') throw new Error('Only Admin can set Admin-Only')
+        sets.push('visibility=?'); params.push(v)
+      }
+      if (Object.hasOwn(body, 'parent_id')) {
+        const pid = body.parent_id ? String(body.parent_id) : null
+        if (pid === id) throw new Error('Cannot move folder inside itself')
+        sets.push('parent_id=?'); params.push(pid)
+      }
+      if (Object.hasOwn(body, 'is_starred')) { sets.push('is_starred=?'); params.push(body.is_starred ? 1 : 0) }
+      if (Object.hasOwn(body, 'archived')) { sets.push('archived_at=?'); params.push(body.archived ? ts : null) }
+      if (sets.length) {
+        sets.push('updated_at=?'); params.push(ts, id)
+        await env.DB.prepare(`UPDATE taskms_drive_folders SET ${sets.join(', ')} WHERE id=?`).bind(...params).run()
+      }
+      return json({ success: true }, 200, req)
+    }
+    case 'drive_add_file': {
+      const orgId = profile.org_id || 'org-global-era'
+      const folderId = body.folder_id ? String(body.folder_id) : null
+      if (folderId) {
+        const f = await env.DB.prepare('SELECT id, visibility FROM taskms_drive_folders WHERE id=? AND org_id=?').bind(folderId, orgId).first<{ id: string; visibility: string }>()
+        if (!f) throw new Error('Folder not found')
+        if (profile.role === 'staff' && f.visibility !== 'team_upload') throw new Error('This folder is view-only for staff')
+        if (profile.role === 'manager' && f.visibility === 'admin') throw new Error('Access denied to Admin-Only folder')
+      } else if (profile.role === 'staff') {
+        throw new Error('Staff must upload inside a Team Upload folder')
+      }
+      const fileUrl = safeText(body.file_url, 1000)
+      if (!fileUrl || !isSafeUrl(fileUrl)) throw new Error('Valid uploaded file URL required')
+      const id = crypto.randomUUID()
+      await env.DB.prepare(
+        'INSERT INTO taskms_drive_files (id, org_id, folder_id, name, file_url, mime_type, size_bytes, notes, is_starred, uploaded_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,0,?,?,?)'
+      ).bind(
+        id, orgId, folderId,
+        safeText(body.name, 200) || 'Document',
+        fileUrl,
+        safeText(body.mime_type, 100) || null,
+        Math.max(0, Number(body.size_bytes) || 0),
+        safeText(body.notes, 500) || null,
+        myId, ts, ts
+      ).run()
+      return json({ id }, 200, req)
+    }
+    case 'drive_update_file': {
+      const orgId = profile.org_id || 'org-global-era'
+      const id = String(body.id || '')
+      const cur = await env.DB.prepare('SELECT * FROM taskms_drive_files WHERE id=? AND org_id=?').bind(id, orgId).first<Record<string, unknown>>()
+      if (!cur) throw new Error('File not found')
+      const isOwner = String(cur.uploaded_by) === myId
+      if (profile.role === 'staff' && !isOwner) throw new Error('You can only manage files you uploaded')
+      const sets: string[] = []
+      const params: unknown[] = []
+      if (Object.hasOwn(body, 'name')) { sets.push('name=?'); params.push(safeText(body.name, 200) || cur.name) }
+      if (Object.hasOwn(body, 'notes')) { sets.push('notes=?'); params.push(safeText(body.notes, 500) || null) }
+      if (Object.hasOwn(body, 'folder_id')) { sets.push('folder_id=?'); params.push(body.folder_id ? String(body.folder_id) : null) }
+      if (Object.hasOwn(body, 'is_starred')) { sets.push('is_starred=?'); params.push(body.is_starred ? 1 : 0) }
+      if (Object.hasOwn(body, 'archived')) { sets.push('archived_at=?'); params.push(body.archived ? ts : null) }
+      if (sets.length) {
+        sets.push('updated_at=?'); params.push(ts, id)
+        await env.DB.prepare(`UPDATE taskms_drive_files SET ${sets.join(', ')} WHERE id=?`).bind(...params).run()
+      }
+      return json({ success: true }, 200, req)
+    }
     default:
       return err(`Unknown action: ${action}`, 400, req)
   }
