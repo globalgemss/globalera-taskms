@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { DAY_OPTIONS, parseOffDays } from '../lib/duty'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAuth } from '../lib/auth'
 import { api, supabase, uploadEvidenceFile } from '../lib/supabase'
@@ -124,12 +125,32 @@ export function Settings() {
   const { data: orgStatus } = useQuery({
     queryKey: ['org_settings_status'],
     queryFn: () => api<{
-      organization: { name: string; plan: string; max_users: number; sms_monthly_limit: number; sms_on_leave: boolean; sms_on_urgent_task: boolean }
+      organization: { name: string; plan: string; max_users: number; sms_monthly_limit: number; sms_on_leave: boolean; sms_on_urgent_task: boolean; duty_start_time?: string; duty_end_time?: string; weekly_off_days?: string }
       sms_used_month: number
       integrations: { aakash_sms_configured: boolean; gemini_ai_configured: boolean }
     }>('org_settings_status'),
     enabled: profile?.role === 'admin',
   })
+  const [dutyStart, setDutyStart] = useState('10:00')
+  const [dutyEnd, setDutyEnd] = useState('17:00')
+  const [dutyOff, setDutyOff] = useState<number[]>([6])
+  const [dutyBusy, setDutyBusy] = useState(false)
+  useEffect(() => {
+    const o = orgStatus?.organization
+    if (!o) return
+    if (o.duty_start_time) setDutyStart(o.duty_start_time.slice(0, 5))
+    if (o.duty_end_time) setDutyEnd(o.duty_end_time.slice(0, 5))
+    if (o.weekly_off_days !== undefined && o.weekly_off_days !== null) setDutyOff(parseOffDays(o.weekly_off_days))
+  }, [orgStatus?.organization?.duty_start_time, orgStatus?.organization?.duty_end_time, orgStatus?.organization?.weekly_off_days])
+  async function saveDutyDefaults(e: React.FormEvent) {
+    e.preventDefault()
+    setDutyBusy(true)
+    try {
+      await api('update_org_settings', { duty_start_time: dutyStart, duty_end_time: dutyEnd, weekly_off_days: dutyOff.join(',') })
+      toast.success('Default office duty hours saved')
+      await qc.invalidateQueries({ queryKey: ['org_settings_status'] })
+    } catch (err) { toast.error((err as Error).message) } finally { setDutyBusy(false) }
+  }
 
   async function change(e: React.FormEvent) {
     e.preventDefault()
@@ -294,6 +315,42 @@ export function Settings() {
             <form className="user-note-form" onSubmit={sendTestSms}>
               <TextInput type="tel" required placeholder="Test mobile (98XXXXXXXX)" value={testPhone} onChange={(e) => setTestPhone(e.target.value)} />
               <Btn type="submit" variant="secondary" loading={busy}><MessageSquare size={15} /> Send Test SMS</Btn>
+            </form>
+          </Card>
+        )}
+
+        {profile?.role === 'admin' && orgStatus && (
+          <Card className="settings-card" style={{ gridColumn: '1 / -1' }}>
+            <div className="security-heading">
+              <ShieldCheck size={21} />
+              <div>
+                <h3>Default Office Duty Hours</h3>
+                <p>Applied automatically to all staff unless a custom shift is set in their profile. Running timers auto-pause on Check Out and outside duty hours.</p>
+              </div>
+            </div>
+            <form className="form-stack" onSubmit={saveDutyDefaults}>
+              <div className="form-grid" style={{ maxWidth: 460 }}>
+                <Field label="Duty Start (NPT)"><TextInput type="time" required value={dutyStart} onChange={(e) => setDutyStart(e.target.value)} /></Field>
+                <Field label="Duty End (NPT)"><TextInput type="time" required value={dutyEnd} onChange={(e) => setDutyEnd(e.target.value)} /></Field>
+              </div>
+              <Field label="Weekly Off Days">
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {DAY_OPTIONS.map((x) => {
+                    const active = dutyOff.includes(x.d)
+                    return (
+                      <button
+                        key={x.d}
+                        type="button"
+                        className={`duty-day-pill ${active ? 'active' : ''}`}
+                        onClick={() => setDutyOff((cur) => cur.includes(x.d) ? cur.filter((d) => d !== x.d) : [...cur, x.d].sort())}
+                      >
+                        {x.en}
+                      </button>
+                    )
+                  })}
+                </div>
+              </Field>
+              <div><Btn type="submit" loading={dutyBusy}>Save Default Duty Hours</Btn></div>
             </form>
           </Card>
         )}

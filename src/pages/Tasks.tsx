@@ -8,7 +8,7 @@ import {TimerPanel} from '../components/TimerPanel'
 import {TaskActivity} from '../components/TaskActivity'
 import {SmartKanbanBoard} from '../components/SmartKanbanBoard'
 import {TaskClockStrip} from '../components/TaskClockStrip'
-import {useTimers,compactTime,liveSeconds,duration,timerKeys} from '../lib/timers'
+import {useTimers,compactTime,liveSeconds,duration,timerKeys,type TaskTimer} from '../lib/timers'
 import {useAuth} from '../lib/auth'
 import {useUnit} from '../lib/units'
 import {useI18n} from '../lib/i18n'
@@ -43,7 +43,7 @@ export default function Tasks(){
  const [view,setViewState]=useState<ViewMode>(()=>readView())
  const [sortKey,setSortKey]=useState<SortKey>('default'),[sortDir,setSortDir]=useState<'asc'|'desc'>('asc')
  const [preview,setPreview]=useState<{task:Task;focus:PreviewFocus}|null>(null)
- const [createOpen,setCreateOpen]=useState(false),[moving,setMoving]=useState(false),[timerBusyId,setTimerBusyId]=useState<string|null>(null),{data:timers=[]}=useTimers(),queryClient=useQueryClient()
+ const [createOpen,setCreateOpen]=useState(false),[moving,setMoving]=useState(false),[timerBusyId,setTimerBusyId]=useState<string|null>(null),{unitId}=useUnit(),{data:timers=[]}=useTimers(),queryClient=useQueryClient()
  const hasRunningTimer=timers.some(z=>z.state==='running')
  const [now,setNow]=useState(()=>Date.now())
  useEffect(()=>{if(!hasRunningTimer)return;setNow(Date.now());const id=window.setInterval(()=>setNow(Date.now()),1000);return()=>window.clearInterval(id)},[hasRunningTimer])
@@ -68,12 +68,37 @@ export default function Tasks(){
   const info=getTaskTimerInfo(t)
   if(!info.canToggle||!info.targetUserId)return
   const timer_action=info.state==='running'?'pause':info.state==='paused'?'resume':'start'
+  const cacheKey=[...timerKeys.all,unitId]
+  const prev=queryClient.getQueryData<TaskTimer[]>(cacheKey)
+  const clickNow=Date.now()
+  const clickIso=new Date(clickNow).toISOString()
+  // 0 ms Optimistic UI update before awaiting Worker
+  queryClient.setQueryData<TaskTimer[]>(cacheKey,(old=[])=>{
+   const exists=old.some(x=>x.task_id===t.id&&x.user_id===info.targetUserId)
+   const nextState=timer_action==='pause'?'paused':'running'
+   if(!exists){
+    return [{
+     id:`temp-${t.id}-${info.targetUserId}`,task_id:t.id,unit_id:unitId||t.unit_id||'',user_id:info.targetUserId!,
+     state:nextState,elapsed_seconds:0,started_at:clickIso,last_resumed_at:nextState==='running'?clickIso:null,
+     ended_at:null,estimate_minutes:t.estimated_minutes||0,updated_at:clickIso,
+    },...old]
+   }
+   return old.map(x=>{
+    if(x.task_id!==t.id||x.user_id!==info.targetUserId)return x
+    const nextElapsed=x.state==='running'?liveSeconds(x,clickNow):Number(x.elapsed_seconds)||0
+    return {...x,state:nextState,elapsed_seconds:nextElapsed,started_at:x.started_at||clickIso,last_resumed_at:nextState==='running'?clickIso:null,updated_at:clickIso}
+   })
+  })
+  setNow(clickNow)
   try{
    setTimerBusyId(t.id)
    await api('timer_transition',{task_id:t.id,user_id:info.targetUserId,timer_action,reason:timer_action==='pause'?'Paused from task view':'',request_id:crypto.randomUUID()})
    toast.success(timer_action==='pause'?'Timer paused':timer_action==='resume'?'Timer resumed':'Timer started')
-   await Promise.all([queryClient.invalidateQueries({queryKey:keys.tasks}),queryClient.invalidateQueries({queryKey:timerKeys.all}),queryClient.invalidateQueries({queryKey:['task_elapsed_clocks']})])
-  }catch(err){toast.error((err as Error).message)}finally{setTimerBusyId(null)}
+   void Promise.all([queryClient.invalidateQueries({queryKey:keys.tasks}),queryClient.invalidateQueries({queryKey:timerKeys.all}),queryClient.invalidateQueries({queryKey:['task_elapsed_clocks']})])
+  }catch(err){
+   if(prev)queryClient.setQueryData(cacheKey,prev)
+   toast.error((err as Error).message)
+  }finally{setTimerBusyId(null)}
  }
  function renderInlineTimer(t:Task){
   const info=getTaskTimerInfo(t)
@@ -356,7 +381,7 @@ export function TaskDetails(){const{id=''}=useParams(),nav=useNavigate(),query=u
  const canManage=profile?.role!=='staff'
  const isOwnSelfTask=profile?.role==='staff'&&isSelfTaskFor(task,profile?.id)
  return <div className="fade-in"><button className="back-link" onClick={()=>nav('/tasks')}><ArrowLeft size={17}/> All Tasks</button><div className="detail-header"><div><div className="detail-eyebrow"><span>{task.task_no}</span>{isOwnSelfTask?<Badge value="Approved">Self Task</Badge>:null}<Badge value={task.priority}/><Badge value={isOverdue(task)?'Overdue':task.status}/></div><h1>{task.title}</h1><p>{task.description||'No description has been added yet.'}</p></div><div className="detail-actions">{profile?.role!=='staff'&&task.status!=='Completed'&&task.status!=='Cancelled'&&<><Btn variant="secondary" onClick={()=>setEditOpen(true)}>Edit Task</Btn><Btn variant="secondary" onClick={()=>setAssignOpen(true)}><UserPlus size={16}/>Assignees</Btn></>}{isOwnSelfTask&&!['Completed','Cancelled'].includes(task.status)?<Btn loading={busy} onClick={()=>void act('change_status',{status:'Completed'})}><CheckCircle2 size={16}/> Mark Complete</Btn>:null}{task.status==='Review'&&canManage?<Btn onClick={()=>setReviewOpen(true)}><CheckCircle2 size={16}/> Review</Btn>:null}{task.status!=='Completed'&&task.status!=='Cancelled'&&task.status!=='Review'?<Btn variant="secondary" onClick={()=>setFollowOpen(true)}><CalendarClock size={16}/> Follow-up</Btn>:null}</div></div>
- <div className="detail-grid"><div className="detail-main"><TaskClockStrip task={task} timers={allTimers}/><TimerPanel taskId={id} assignees={task.task_assignees||[]} isManager={canManage}/><Card className="detail-section"><div className="section-title"><h3>Progress & workflow</h3><Badge value={task.status}/></div><div className="detail-progress-head"><strong>{task.progress}%</strong><span>Overall completion</span></div><div className="big-progress"><i style={{width:`${task.progress}%`}}/></div>{!['Completed','Cancelled','Review'].includes(task.status)?<div className="task-progress-actions"><Field label="My progress"><Select value={progress} onChange={e=>setProgress(Number(e.target.value))}>{[0,10,25,50,75,90,100].map(n=><option key={n} value={n}>{n}%</option>)}</Select></Field><Btn loading={busy} onClick={()=>void act('update_progress',{progress})}>Update Progress</Btn></div>:null}
+ <div className="detail-grid"><div className="detail-main"><TimerPanel taskId={id} assignees={task.task_assignees||[]} isManager={canManage} estimatedMinutes={task.estimated_minutes||0}/><Card className="detail-section"><div className="section-title"><h3>Progress & workflow</h3><Badge value={task.status}/></div><div className="detail-progress-head"><strong>{task.progress}%</strong><span>Overall completion</span></div><div className="big-progress"><i style={{width:`${task.progress}%`}}/></div>{!['Completed','Cancelled','Review'].includes(task.status)?<div className="task-progress-actions"><Field label="My progress"><Select value={progress} onChange={e=>setProgress(Number(e.target.value))}>{[0,10,25,50,75,90,100].map(n=><option key={n} value={n}>{n}%</option>)}</Select></Field><Btn loading={busy} onClick={()=>void act('update_progress',{progress})}>Update Progress</Btn></div>:null}
  <div className="status-actions">{task.status==='Assigned'&&<span className="v3-helper"><Timer size={15}/> {isOwnSelfTask?'Self Task: Start Work above, or press Mark Complete when done.':'Admin Clock is already running. Assigned staff can press Start Work above.'}</span>}{task.status==='In Progress'&&!isOwnSelfTask&&<Btn variant="primary" onClick={()=>void act('change_status',{status:'Review'})}><Send size={16}/> Send for review</Btn>}{task.status==='In Progress'&&isOwnSelfTask&&<Btn variant="primary" onClick={()=>void act('change_status',{status:'Completed'})}><CheckCircle2 size={16}/> Mark Complete</Btn>}{task.status==='In Progress'&&<Btn variant="secondary" onClick={()=>void act('change_status',{status:'Waiting'})}><Clock3 size={16}/> Set waiting</Btn>}{task.status==='Waiting'&&<Btn variant="secondary" onClick={()=>void act('change_status',{status:'In Progress'})}>Resume</Btn>}{task.status==='Completed'&&canManage&&<Btn variant="secondary" onClick={()=>void act('change_status',{status:'In Progress'})}><RotateCcw size={16}/> Reopen</Btn>}</div></Card>
  <Card className="detail-section"><div className="tabs" role="tablist">{(['activity','notes','followups','checklist','evidence'] as const).map(x=><button role="tab" aria-selected={tab===x} className={tab===x?'active':''} key={x} onClick={()=>setTab(x)}>{x==='activity'?'Timeline':x==='notes'?'Notes':x==='followups'?'Follow-ups':x==='checklist'?'Checklist':'Evidence'}</button>)}</div>{tab==='activity'||tab==='notes'?<TaskActivity taskId={id} defaultFilter={tab==='notes'?'Notes':'All'}/>:tab==='followups'?(followups.length?<div className="followup-list">{followups.map(f=><div key={f.id} className="followup-entry"><CalendarClock size={19}/><div><b>{when(f.followup_at)}</b><p>{f.remarks||'No remarks'}</p><small>{f.method}</small></div></div>)}</div>:<Empty title="No follow-ups scheduled" action={<Btn onClick={()=>setFollowOpen(true)}>Add Follow-up</Btn>}/>):tab==='checklist'?<div className="form-stack"><form className="list-toolbar" onSubmit={e=>{e.preventDefault();void act('add_checklist',{label:checkLabel}).then(ok=>{if(ok)setCheckLabel('')})}}><TextInput required minLength={2} placeholder="New checklist item" value={checkLabel} onChange={e=>setCheckLabel(e.target.value)}/><Btn type="submit" loading={busy}><Plus size={16}/>Add</Btn></form>{checklist.map(item=><label className="check-member" key={item.id}><input type="checkbox" checked={item.is_done} onChange={e=>void act('toggle_checklist',{item_id:item.id,is_done:e.target.checked})}/><span><strong>{item.label}</strong><small>{item.is_done?'Completed':'Pending'}</small></span></label>)}</div>:<div className="form-stack"><form className="form-stack" onSubmit={e=>{e.preventDefault();void act('add_evidence',{label:evidenceLabel,url:evidenceUrl}).then(ok=>{if(ok){setEvidenceLabel('');setEvidenceUrl('')}})}}><Field label="Evidence description"><TextInput required placeholder="Photo, document, Facebook post, report" value={evidenceLabel} onChange={e=>setEvidenceLabel(e.target.value)}/></Field><Field label="Secure HTTPS link or uploaded file"><TextInput type="text" required placeholder="https://... or upload below" value={evidenceUrl} onChange={e=>setEvidenceUrl(e.target.value)}/></Field><div className="action-grid"><Btn type="submit" loading={busy}>Attach Link</Btn><label className="btn btn-secondary" style={{cursor:'pointer'}}>Upload File (R2)<input type="file" hidden accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx,.xls,.xlsx,.txt,.csv" onChange={async e=>{const f=e.target.files?.[0];e.target.value='';if(!f)return;try{const up=await uploadEvidenceFile(f);await act('add_evidence',{label:evidenceLabel.trim()||up.name,url:up.url});setEvidenceLabel('');setEvidenceUrl('')}catch(err){toast.error((err as Error).message)}}}/></label></div></form>{evidence.map(ev=><div className="unit-member-row" key={ev.id}><div><strong>{ev.label}</strong><small>{ev.kind||'Link'} · {when(ev.created_at)}</small></div><a href={ev.url} rel="noopener noreferrer" target="_blank">Open ↗</a></div>)}</div>}</Card></div>
  <aside className="detail-aside"><Card className="detail-section"><h3 className="side-heading">Task Details</h3><div className="info-pair"><span><Flag size={16}/> Priority</span><Badge value={task.priority}/></div><div className="info-pair"><span><CalendarClock size={16}/> Due date</span><b>{dateLabel(task.due_date)}</b></div><div className="info-pair"><span><Clock3 size={16}/> Created</span><b>{dateLabel(task.created_at)}</b></div><div className="info-pair"><span><ListTodo size={16}/> Project</span><b>{task.projects?.name||'General'}</b></div><div className="line-divider"/><h3 className="side-heading">Assigned members</h3>{task.task_assignees?.length?task.task_assignees.map(a=><div className="assignee-line" key={a.user_id}><span className="assignee-avatar"><UserRound size={16}/></span><div><b>{a.profiles?.full_name||'Team member'}</b><small>Progress: {a.progress}%</small></div></div>):<p className="muted">No assignees.</p>}</Card><Card className="help-card"><AlertTriangle size={18}/><p>All significant changes are recorded in the task timeline for accountability.</p></Card></aside></div>

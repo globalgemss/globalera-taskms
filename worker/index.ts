@@ -506,7 +506,7 @@ async function handleAuth(req: Request, env: Env, sub: string): Promise<Response
       profile.department_id
         ? env.DB.prepare('SELECT name FROM taskms_departments WHERE id = ?').bind(profile.department_id).first<{ name: string }>()
         : Promise.resolve(null),
-      env.DB.prepare('SELECT id, code, name, logo_url, plan, status, max_users, sms_monthly_limit, sms_enabled, sms_on_leave, sms_on_urgent_task, ai_enabled FROM taskms_organizations WHERE id=?')
+      env.DB.prepare('SELECT id, code, name, logo_url, plan, status, max_users, sms_monthly_limit, sms_enabled, sms_on_leave, sms_on_urgent_task, ai_enabled, duty_start_time, duty_end_time, weekly_off_days FROM taskms_organizations WHERE id=?')
         .bind(orgId).first<Record<string, unknown>>(),
     ])
     return json({
@@ -957,16 +957,19 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const org = await env.DB.prepare('SELECT max_users FROM taskms_organizations WHERE id=?').bind(orgId).first<{ max_users: number }>()
       const curCount = await env.DB.prepare('SELECT COUNT(*) as c FROM taskms_profiles WHERE org_id=?').bind(orgId).first<{ c: number }>()
       if (org && (curCount?.c ?? 0) >= org.max_users) throw new Error(`Company user limit reached (${org.max_users}). Contact platform Super Admin to upgrade.`)
+      const dutyStart = /^\d{2}:\d{2}$/.test(String(body.duty_start_time || '')) ? String(body.duty_start_time) : null
+      const dutyEnd = /^\d{2}:\d{2}$/.test(String(body.duty_end_time || '')) ? String(body.duty_end_time) : null
+      const weeklyOff = Object.hasOwn(body, 'weekly_off_days') ? safeText(body.weekly_off_days, 20).replace(/[^0-6,]/g, '') : null
       await env.DB.batch([
         env.DB.prepare(
-          `INSERT INTO taskms_profiles (id, org_id, user_code, full_name, email, password_hash, password_salt, phone, alternate_phone, address, joining_date, designation, department_id, manager_id, role, status, created_at, updated_at)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Active',?,?)`
+          `INSERT INTO taskms_profiles (id, org_id, user_code, full_name, email, password_hash, password_salt, phone, alternate_phone, address, joining_date, designation, department_id, manager_id, role, status, duty_start_time, duty_end_time, weekly_off_days, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'Active',?,?,?,?,?)`
         ).bind(
           newId, orgId, userCode, full_name, email, hash, salt,
           safeText(body.phone, 30) || null, safeText(body.alternate_phone, 30) || null,
           safeText(body.address, 500) || null, body.joining_date || null,
           safeText(body.designation, 80) || null, body.department_id || null,
-          body.manager_id || null, role, ts, ts,
+          body.manager_id || null, role, dutyStart, dutyEnd, weeklyOff, ts, ts,
         ),
         ...finalUnitIds.map((uid) =>
           env.DB.prepare(
@@ -995,7 +998,7 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
     case 'update_user': {
       adminOnly()
       const id = String(body.user_id || '')
-      const allowed = ['full_name', 'phone', 'alternate_phone', 'address', 'joining_date', 'designation', 'department_id', 'manager_id', 'status', 'role']
+      const allowed = ['full_name', 'phone', 'alternate_phone', 'address', 'joining_date', 'designation', 'department_id', 'manager_id', 'status', 'role', 'duty_start_time', 'duty_end_time', 'weekly_off_days']
       const sets: string[] = []
       const params: unknown[] = []
       for (const k of allowed) {
@@ -1004,6 +1007,12 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
           if (id === myId && k === 'role' && body[k] !== 'admin') throw new Error('Cannot demote yourself')
           if (k === 'status' && !['Active', 'Inactive', 'Suspended'].includes(String(body[k]))) throw new Error('Invalid status')
           if (k === 'role' && !['admin', 'manager', 'staff'].includes(String(body[k]))) throw new Error('Invalid role')
+          if ((k === 'duty_start_time' || k === 'duty_end_time') && body[k] && !/^\d{2}:\d{2}$/.test(String(body[k]))) throw new Error('Duty time must be HH:MM')
+          if (k === 'weekly_off_days') {
+            sets.push(`${k} = ?`)
+            params.push(body[k] === null || body[k] === undefined ? null : safeText(body[k], 20).replace(/[^0-6,]/g, ''))
+            continue
+          }
           sets.push(`${k} = ?`)
           params.push(body[k] || null)
         }
@@ -1765,7 +1774,12 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       if (existing.check_out_at) return json({ attendance: existing, already: true }, 200, req)
       const mins = Math.max(0, Math.round((Date.now() - new Date(existing.check_in_at).getTime()) / 60000))
       await env.DB.prepare('UPDATE taskms_attendance SET check_out_at=?, worked_minutes=? WHERE id=?').bind(ts, mins, existing.id).run()
-      return json({ attendance: { id: existing.id, check_out_at: ts, worked_minutes: mins } }, 200, req)
+      // Auto-pause any running task timers when staff checks out
+      const runningTimers = await env.DB.prepare("SELECT task_id FROM taskms_task_timers WHERE user_id=? AND state='running'").bind(myId).all<{ task_id: string }>()
+      for (const rt of runningTimers.results || []) {
+        await runTimerTransition(env, rt.task_id, myId, myId, 'pause', 'Checked out (Duty ended)', crypto.randomUUID())
+      }
+      return json({ attendance: { id: existing.id, check_out_at: ts, worked_minutes: mins }, paused_timers: runningTimers.results?.length || 0 }, 200, req)
     }
     case 'request_leave': {
       const unitId = await mustUnit(body.unit_id)
@@ -1986,7 +2000,7 @@ Messages: ${JSON.stringify(list)}`
     case 'org_settings_status': {
       const orgId = profile.org_id || 'org-global-era'
       const [org, smsUsed, recentSms] = await Promise.all([
-        env.DB.prepare('SELECT id, code, name, plan, status, max_users, sms_monthly_limit, sms_enabled, sms_on_leave, sms_on_urgent_task, ai_enabled FROM taskms_organizations WHERE id=?')
+        env.DB.prepare('SELECT id, code, name, plan, status, max_users, sms_monthly_limit, sms_enabled, sms_on_leave, sms_on_urgent_task, ai_enabled, duty_start_time, duty_end_time, weekly_off_days FROM taskms_organizations WHERE id=?')
           .bind(orgId).first<Record<string, unknown>>(),
         getMonthlySmsUsage(env, orgId),
         env.DB.prepare('SELECT id, recipient, kind, message_preview, status, created_at FROM taskms_sms_logs WHERE org_id=? ORDER BY created_at DESC LIMIT 15')
@@ -2012,6 +2026,18 @@ Messages: ${JSON.stringify(list)}`
           sets.push(`${k}=?`)
           params.push(body[k] ? 1 : 0)
         }
+      }
+      for (const k of ['duty_start_time', 'duty_end_time']) {
+        if (Object.hasOwn(body, k)) {
+          const val = String(body[k] || '')
+          if (!/^\d{2}:\d{2}$/.test(val)) throw new Error('Duty time must be HH:MM')
+          sets.push(`${k}=?`)
+          params.push(val)
+        }
+      }
+      if (Object.hasOwn(body, 'weekly_off_days')) {
+        sets.push('weekly_off_days=?')
+        params.push(safeText(body.weekly_off_days, 20).replace(/[^0-6,]/g, ''))
       }
       if (sets.length) {
         sets.push('updated_at=?')

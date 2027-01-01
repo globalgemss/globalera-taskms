@@ -972,6 +972,67 @@ body {
   cursor: wait;
 }
 
+/* Duty Hours Day Pill Selector */
+.duty-day-pill {
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--ds-border);
+  background: var(--ds-surface);
+  color: var(--ds-text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background .14s ease, border-color .14s ease, color .14s ease;
+}
+.duty-day-pill:hover {
+  border-color: var(--blue);
+  color: var(--blue);
+}
+.duty-day-pill.active {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: #fff;
+}
+
+/* Compact Unified Task Details Timer Bar */
+.v3-timer-panel-compact {
+  padding: 16px 18px !important;
+  gap: 12px !important;
+}
+.v3-timer-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.v3-timer-mini-stats {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+}
+.v3-timer-mini-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.v3-timer-mini-stat small {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  color: var(--ds-text-muted);
+}
+.v3-timer-mini-stat strong {
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--ds-text);
+  line-height: 1.15;
+}
+
 /* Quick View Pop-up Layout */
 .qv-focus-banner {
   display: flex;
