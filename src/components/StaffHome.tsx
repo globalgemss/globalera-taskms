@@ -8,6 +8,7 @@ import {
   MessageSquare,
   Pause,
   Play,
+  Plus,
   Timer,
   Megaphone,
   ChevronRight,
@@ -160,6 +161,9 @@ export function StaffHome({ tasks }: { tasks: Task[] }) {
           ) : (
             <Badge value="Completed">Done Today</Badge>
           )}
+          <Btn variant="secondary" onClick={() => nav('/tasks?new=1')}>
+            <Plus size={15} /> {lang === 'ne' ? 'मेरो काम थप्नुहोस्' : 'My Task'}
+          </Btn>
           <Btn variant="secondary" onClick={() => nav('/messages')}>
             <MessageSquare size={15} /> {lang === 'ne' ? 'सन्देश' : 'Messages'}
           </Btn>

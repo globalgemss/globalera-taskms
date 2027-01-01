@@ -1083,12 +1083,17 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       return json({ success: true }, 200, req)
     }
     case 'create_task': {
-      managerOnly()
+      const isSelfCreate = profile.role === 'staff'
       const unitId = await mustUnit(body.unit_id)
-      await canManage(unitId)
+      if (isSelfCreate) {
+        await canView(unitId)
+      } else {
+        managerOnly()
+        await canManage(unitId)
+      }
       const title = safeText(body.title, 220)
       if (title.length < 3) throw new Error('Task title must be at least 3 characters')
-      const assignees = await checkAssignees(body.assignees, unitId)
+      const assignees = isSelfCreate ? [myId] : await checkAssignees(body.assignees, unitId)
       const reqId = String(body.client_request_id || crypto.randomUUID())
       const dup = await env.DB.prepare('SELECT id, task_no, title FROM taskms_tasks WHERE client_request_id=?').bind(reqId).first()
       if (dup) return json({ task: dup, duplicate: true }, 200, req)
@@ -1221,20 +1226,38 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
     case 'change_status': {
       const t = await task()
       const next = String(body.status || '')
-      if (!TRANSITIONS[t.status]?.includes(next)) throw new Error(`Invalid transition ${t.status} → ${next}`)
-      if (next === 'Completed' || t.status === 'Completed' || next === 'Cancelled') await canManage(t.unit_id)
-      if (t.status === 'Review' && next === 'Completed') throw new Error('Use Review Approve action')
-      if (next === 'Review') {
+      const assnCheck =
+        profile.role === 'staff' && t.created_by === myId
+          ? await env.DB.prepare('SELECT COUNT(*) AS n, MIN(user_id) AS uid FROM taskms_task_assignees WHERE task_id=?')
+              .bind(t.id)
+              .first<{ n: number; uid: string | null }>()
+          : null
+      const isOwnSelfTask = Boolean(assnCheck && assnCheck.n === 1 && assnCheck.uid === myId)
+      const isDirectSelfComplete = isOwnSelfTask && next === 'Completed' && ['Assigned', 'In Progress', 'Waiting', 'On Hold', 'Review'].includes(t.status)
+      if (!isDirectSelfComplete && !TRANSITIONS[t.status]?.includes(next)) throw new Error(`Invalid transition ${t.status} → ${next}`)
+      if (next === 'Completed' || t.status === 'Completed' || next === 'Cancelled') {
+        if (!isDirectSelfComplete) await canManage(t.unit_id)
+      }
+      if (t.status === 'Review' && next === 'Completed' && !isDirectSelfComplete) throw new Error('Use Review Approve action')
+      if (next === 'Review' || isDirectSelfComplete) {
+        const stopReason = isDirectSelfComplete ? 'Completed (Self Task)' : 'Submitted for review'
         const active = await env.DB.prepare("SELECT user_id FROM taskms_task_timers WHERE task_id=? AND state IN ('running','paused')").bind(t.id).all<{ user_id: string }>()
         for (const r of active.results || []) {
-          await runTimerTransition(env, t.id, r.user_id, myId, 'stop', 'Submitted for review', crypto.randomUUID())
+          await runTimerTransition(env, t.id, r.user_id, myId, 'stop', stopReason, crypto.randomUUID())
         }
         await env.DB.prepare('UPDATE taskms_task_elapsed_clocks SET stopped_at=?, stop_reason=? WHERE task_id=? AND stopped_at IS NULL')
-          .bind(ts, 'Submitted for review', t.id).run()
+          .bind(ts, stopReason, t.id).run()
       }
-      await env.DB.prepare('UPDATE taskms_tasks SET status=?, completed_at=?, completed_by=?, updated_at=? WHERE id=?')
-        .bind(next, next === 'Completed' ? ts : null, next === 'Completed' ? myId : null, ts, t.id).run()
-      await addTimeline(env, t.id, myId, 'Status Changed', `${t.status} → ${next}`)
+      if (isDirectSelfComplete) {
+        await env.DB.prepare('UPDATE taskms_tasks SET status=?, progress=100, completed_at=?, completed_by=?, updated_at=? WHERE id=?')
+          .bind(next, ts, myId, ts, t.id).run()
+        await env.DB.prepare('UPDATE taskms_task_assignees SET progress=100 WHERE task_id=? AND user_id=?')
+          .bind(t.id, myId).run()
+      } else {
+        await env.DB.prepare('UPDATE taskms_tasks SET status=?, completed_at=?, completed_by=?, updated_at=? WHERE id=?')
+          .bind(next, next === 'Completed' ? ts : null, next === 'Completed' ? myId : null, ts, t.id).run()
+      }
+      await addTimeline(env, t.id, myId, isDirectSelfComplete ? 'Self Task Completed' : 'Status Changed', `${t.status} → ${next}`)
       return json({ success: true }, 200, req)
     }
     case 'review_task': {
