@@ -13,6 +13,7 @@ import {
   Zap,
   Edit3,
   CheckCircle2,
+  MessageSquare,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { api } from '../lib/supabase'
@@ -133,7 +134,7 @@ function currentShrawanMonthNo(): number {
 
 export default function Payroll() {
   const { profile } = useAuth()
-  const { lang } = useI18n()
+  const { lang, t: tr } = useI18n()
   const qc = useQueryClient()
   const [selectedFyId, setSelectedFyId] = useState('')
   const [tab, setTab] = useState<'overview' | 'payroll' | 'setup' | 'rent'>('payroll')
@@ -152,6 +153,7 @@ export default function Payroll() {
   const [agrForm, setAgrForm] = useState({ id: '', property_name: '', landlord_name: '', landlord_phone: '', monthly_rent: 0, deposit_amount: 0, tds_percent: 10, annual_increment_pct: 5, due_day: 5, status: 'Active' })
 
   const [editRent, setEditRent] = useState<RentEntry | null>(null)
+  const [rentSlip, setRentSlip] = useState<RentEntry | null>(null)
   const [rentForm, setRentForm] = useState({ rent_amount: 0, tds_amount: 0, electricity_amount: 0, water_amount: 0, internet_amount: 0, other_amount: 0, other_note: '', paid_amount: 0, status: 'Pending', payment_method: 'Bank', reference_note: '' })
 
   const { data, isLoading, error } = useQuery({
@@ -317,6 +319,15 @@ export default function Payroll() {
     window.print()
   }
 
+  async function sendRentReminder(r: RentEntry) {
+    setBusy(true)
+    try {
+      const res = await api<{ sent: boolean; status: string; reason?: string }>('send_rent_reminder', { rent_entry_id: r.id })
+      if (res.sent) toast.success('Rent reminder SMS sent via Aakash SMS')
+      else toast.error(res.reason || `SMS status: ${res.status}`)
+    } catch (e) { toast.error((e as Error).message) } finally { setBusy(false) }
+  }
+
   if (isLoading) return <Loader />
   if (error) return <div className="error-box">{(error as Error).message}</div>
 
@@ -389,7 +400,7 @@ export default function Payroll() {
               <Badge value="Waiting"><Lock size={12} style={{ marginRight: 4 }} /> Closed</Badge>
             ) : (
               <Btn variant="secondary" disabled={busy} onClick={() => void handleCloseFy()}>
-                <Lock size={14} /> Close Year {activeFy?.label}
+                <Lock size={14} /> {tr('pay.closeYear')} {activeFy?.label}
               </Btn>
             )}
           </div>
@@ -397,10 +408,10 @@ export default function Payroll() {
       />
 
       <div className="tabs" role="tablist" style={{ marginBottom: 16 }}>
-        <button role="tab" aria-selected={tab === 'overview'} className={tab === 'overview' ? 'active' : ''} onClick={() => setTab('overview')}>Overview</button>
-        <button role="tab" aria-selected={tab === 'payroll'} className={tab === 'payroll' ? 'active' : ''} onClick={() => setTab('payroll')}>Payroll (Salary)</button>
-        <button role="tab" aria-selected={tab === 'setup'} className={tab === 'setup' ? 'active' : ''} onClick={() => setTab('setup')}>Salary Setup</button>
-        <button role="tab" aria-selected={tab === 'rent'} className={tab === 'rent' ? 'active' : ''} onClick={() => setTab('rent')}>Rent & Utilities</button>
+        <button role="tab" aria-selected={tab === 'overview'} className={tab === 'overview' ? 'active' : ''} onClick={() => setTab('overview')}>{tr('pay.overview')}</button>
+        <button role="tab" aria-selected={tab === 'payroll'} className={tab === 'payroll' ? 'active' : ''} onClick={() => setTab('payroll')}>{tr('pay.salary')}</button>
+        <button role="tab" aria-selected={tab === 'setup'} className={tab === 'setup' ? 'active' : ''} onClick={() => setTab('setup')}>{tr('pay.setup')}</button>
+        <button role="tab" aria-selected={tab === 'rent'} className={tab === 'rent' ? 'active' : ''} onClick={() => setTab('rent')}>{tr('pay.rent')}</button>
       </div>
 
       {tab === 'overview' && (
@@ -462,7 +473,7 @@ export default function Payroll() {
             </Select>
             {!fyClosed && (
               <Btn disabled={busy} loading={busy} onClick={() => void runGeneratePayroll()}>
-                <RefreshCw size={15} /> Generate from Attendance
+                <RefreshCw size={15} /> {tr('pay.generate')}
               </Btn>
             )}
             <span className="muted" style={{ fontSize: 12, marginLeft: 'auto' }}>
@@ -624,7 +635,11 @@ export default function Payroll() {
                           <td><strong>{NPR(r.total_payable)}</strong></td>
                           <td><Badge value={r.status === 'Paid' ? 'Completed' : r.status === 'Partial' ? 'In Progress' : 'Waiting'}>{r.status}</Badge></td>
                           <td style={{ textAlign: 'right' }}>
-                            {!fyClosed && <button type="button" className="tbl-icon-btn" title="Update Utilities & Payment" onClick={() => openEditRent(r)}><Edit3 size={15} /></button>}
+                            <div className="tbl-actions">
+                              {!fyClosed && <button type="button" className="tbl-icon-btn" title="Update Utilities & Payment" onClick={() => openEditRent(r)}><Edit3 size={15} /></button>}
+                              {r.status !== 'Paid' && <button type="button" className="tbl-icon-btn" title="Send Rent Reminder SMS" disabled={busy} onClick={() => void sendRentReminder(r)}><MessageSquare size={15} /></button>}
+                              <button type="button" className="tbl-icon-btn" title="Print Rent Voucher" onClick={() => setRentSlip(r)}><Printer size={15} /></button>
+                            </div>
                           </td>
                         </tr>
                       )
@@ -729,6 +744,14 @@ export default function Payroll() {
         onClose={() => setSlip(null)}
         onPrint={printSlip}
       />
+
+      <RentVoucherModal
+        entry={rentSlip}
+        agr={rentSlip ? agrMap.get(rentSlip.agreement_id) || null : null}
+        fyLabel={activeFy?.label || ''}
+        onClose={() => setRentSlip(null)}
+        onPrint={printSlip}
+      />
     </div>
   )
 }
@@ -740,25 +763,102 @@ function SlipModal({ slip, fyLabel, name, code, onClose, onPrint }: { slip: Payr
       onOpenChange={(v) => !v && onClose()}
       title="Salary Receipt / Payslip"
       description={slip ? `FY ${fyLabel} · ${slip.month_name}` : undefined}
-      footer={<><Btn variant="secondary" onClick={onClose}>Close</Btn><Btn onClick={onPrint}><Printer size={15} /> Print Slip</Btn></>}
+      footer={<><Btn variant="secondary" onClick={onClose}>Close</Btn><Btn onClick={onPrint}><Printer size={15} /> Print / PDF</Btn></>}
     >
       {slip && (
-        <div className="qv-grid" style={{ gridTemplateColumns: '1fr 1fr' }}>
-          <div className="qv-cell" style={{ gridColumn: '1 / -1' }}>
-            <small>Global Era TaskMS · Employee Salary Receipt</small>
-            <b style={{ fontSize: 16 }}>{name} ({code})</b>
+        <div className="print-voucher-area">
+          <div className="print-voucher">
+            <div className="print-voucher-head">
+              <div className="print-voucher-brand">
+                <div className="print-voucher-logo">GE</div>
+                <div>
+                  <strong style={{ fontSize: 15, display: 'block' }}>Global Era Multi Service Pvt. Ltd.</strong>
+                  <small style={{ color: '#475569' }}>ग्लोबल एरा प्राविधिक स्कूल · Jorpati, Kathmandu · CTEVT 4208</small>
+                </div>
+              </div>
+              <div style={{ textAlign: 'right', fontSize: 12 }}>
+                <strong style={{ display: 'block', color: '#142b4c' }}>SALARY RECEIPT</strong>
+                <span style={{ color: '#475569' }}>FY {fyLabel} · {slip.month_name}</span>
+              </div>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, marginBottom: 8, flexWrap: 'wrap', gap: 6 }}>
+              <span><b>Employee:</b> {name} ({code})</span>
+              <span><b>Attendance:</b> {slip.present_days}P · {slip.approved_leave_days}L · {slip.absent_days}A / {slip.working_days}d</span>
+            </div>
+            <table className="print-voucher-table">
+              <thead><tr><th>Earnings</th><th style={{ textAlign: 'right' }}>Amount</th><th>Deductions</th><th style={{ textAlign: 'right' }}>Amount</th></tr></thead>
+              <tbody>
+                <tr><td>Basic Salary</td><td style={{ textAlign: 'right' }}>{NPR(slip.basic_salary)}</td><td>Absent Deduction ({slip.absent_days}d)</td><td style={{ textAlign: 'right' }}>{NPR(slip.absent_deduction)}</td></tr>
+                <tr><td>Allowance</td><td style={{ textAlign: 'right' }}>{NPR(slip.allowance)}</td><td>Manual Deduction {slip.deduction_note ? `(${slip.deduction_note})` : ''}</td><td style={{ textAlign: 'right' }}>{NPR(slip.manual_deduction)}</td></tr>
+                <tr><td>Bonus / OT {slip.bonus_note ? `(${slip.bonus_note})` : ''}</td><td style={{ textAlign: 'right' }}>{NPR(slip.bonus)}</td><td>Tax / TDS</td><td style={{ textAlign: 'right' }}>{NPR(slip.tax_amount)}</td></tr>
+              </tbody>
+              <tfoot>
+                <tr>
+                  <th colSpan={2}>Net Payable: {NPR(slip.net_payable)}</th>
+                  <th colSpan={2} style={{ textAlign: 'right' }}>Paid: {NPR(slip.paid_amount)} ({slip.status}{slip.payment_method ? ` · ${slip.payment_method}` : ''})</th>
+                </tr>
+              </tfoot>
+            </table>
+            <div className="print-voucher-sigs">
+              <div className="print-voucher-sig-line">Prepared By (Admin / Account)</div>
+              <div className="print-voucher-sig-line">Received By ({name})</div>
+            </div>
           </div>
-          <div className="qv-cell"><small>Month / Fiscal Year</small><b>{slip.month_name} · FY {fyLabel}</b></div>
-          <div className="qv-cell"><small>Attendance</small><b>{slip.present_days}P · {slip.approved_leave_days}L · {slip.absent_days}A ({slip.working_days}d)</b></div>
-          <div className="qv-cell"><small>Basic Salary</small><b>{NPR(slip.basic_salary)}</b></div>
-          <div className="qv-cell"><small>Allowance</small><b>{NPR(slip.allowance)}</b></div>
-          <div className="qv-cell"><small>Bonus / OT</small><b style={{ color: 'var(--ds-success-fg)' }}>+{NPR(slip.bonus)}</b></div>
-          <div className="qv-cell"><small>Absent Deduction</small><b style={{ color: 'var(--ds-danger-fg)' }}>-{NPR(slip.absent_deduction)}</b></div>
-          <div className="qv-cell"><small>Manual Deduction</small><b style={{ color: 'var(--ds-danger-fg)' }}>-{NPR(slip.manual_deduction)}</b></div>
-          <div className="qv-cell"><small>Tax / TDS</small><b>-{NPR(slip.tax_amount)}</b></div>
-          <div className="qv-cell" style={{ gridColumn: '1 / -1', background: 'var(--ds-info-bg)' }}>
-            <small>Net Payable / Paid</small>
-            <b style={{ fontSize: 20 }}>{NPR(slip.net_payable)} · Paid: {NPR(slip.paid_amount)} ({slip.status})</b>
+        </div>
+      )}
+    </Surface>
+  )
+}
+
+function RentVoucherModal({ entry, agr, fyLabel, onClose, onPrint }: { entry: RentEntry | null; agr: RentAgreement | null; fyLabel: string; onClose: () => void; onPrint: () => void }) {
+  return (
+    <Surface
+      open={Boolean(entry)}
+      onOpenChange={(v) => !v && onClose()}
+      title="Rent & Utilities Voucher"
+      description={entry ? `FY ${fyLabel} · ${entry.month_name}` : undefined}
+      footer={<><Btn variant="secondary" onClick={onClose}>Close</Btn><Btn onClick={onPrint}><Printer size={15} /> Print / PDF</Btn></>}
+    >
+      {entry && (
+        <div className="print-voucher-area">
+          <div className="print-voucher">
+            <div className="print-voucher-head">
+              <div className="print-voucher-brand">
+                <div className="print-voucher-logo">GE</div>
+                <div>
+                  <strong style={{ fontSize: 15, display: 'block' }}>Global Era Multi Service Pvt. Ltd.</strong>
+                  <small style={{ color: '#475569' }}>Jorpati, Kathmandu · CTEVT 4208</small>
+                </div>
+              </div>
+              <div style={{ textAlign: 'right', fontSize: 12 }}>
+                <strong style={{ display: 'block', color: '#142b4c' }}>RENT VOUCHER</strong>
+                <span style={{ color: '#475569' }}>FY {fyLabel} · {entry.month_name}</span>
+              </div>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, marginBottom: 8, flexWrap: 'wrap', gap: 6 }}>
+              <span><b>Property:</b> {agr?.property_name || '—'}</span>
+              <span><b>Landlord:</b> {agr?.landlord_name || '—'} {agr?.landlord_phone ? `(${agr.landlord_phone})` : ''}</span>
+            </div>
+            <table className="print-voucher-table">
+              <thead><tr><th>Description</th><th style={{ textAlign: 'right' }}>Amount (NPR)</th></tr></thead>
+              <tbody>
+                <tr><td>House Rent (TDS note: {NPR(entry.tds_amount)})</td><td style={{ textAlign: 'right' }}>{NPR(entry.rent_amount)}</td></tr>
+                <tr><td>Electricity (बिजुली)</td><td style={{ textAlign: 'right' }}>{NPR(entry.electricity_amount)}</td></tr>
+                <tr><td>Water (पानी)</td><td style={{ textAlign: 'right' }}>{NPR(entry.water_amount)}</td></tr>
+                <tr><td>Internet (इन्टरनेट)</td><td style={{ textAlign: 'right' }}>{NPR(entry.internet_amount)}</td></tr>
+                {entry.other_amount > 0 && <tr><td>Other {entry.other_note ? `(${entry.other_note})` : ''}</td><td style={{ textAlign: 'right' }}>{NPR(entry.other_amount)}</td></tr>}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <th>Total Payable: {NPR(entry.total_payable)}</th>
+                  <th style={{ textAlign: 'right' }}>Paid: {NPR(entry.paid_amount)} ({entry.status})</th>
+                </tr>
+              </tfoot>
+            </table>
+            <div className="print-voucher-sigs">
+              <div className="print-voucher-sig-line">Paid By (Global Era)</div>
+              <div className="print-voucher-sig-line">Received By ({agr?.landlord_name || 'Landlord'})</div>
+            </div>
           </div>
         </div>
       )}

@@ -632,13 +632,12 @@ async function handleQuery(req: Request, env: Env): Promise<Response> {
     params.push(profile.id, profile.id)
   }
   if (['business_units', 'tasks', 'projects', 'notices', 'departments', 'attendance', 'leave_requests', 'profiles', 'chat_messages'].includes(body.table)) {
-    if (!isSA || body.table !== 'business_units') {
-      where.push('org_id = ?')
-      params.push(myOrgId)
-    } else {
-      where.push('org_id = ?')
-      params.push(myOrgId)
-    }
+    where.push('org_id = ?')
+    params.push(myOrgId)
+  } else if (['work_holidays', 'work_achievements', 'work_plans', 'working_calendars', 'recurring_rules', 'task_timers', 'task_elapsed_clocks', 'staff_break_intervals'].includes(body.table)) {
+    // Enforce org boundary through unit ownership even for org-level admins
+    where.push('unit_id IN (SELECT id FROM taskms_business_units WHERE org_id = ?)')
+    params.push(myOrgId)
   }
 
   // Strict server-side Row Level / Unit Level Ownership scoping for ALL tables
@@ -1551,7 +1550,9 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
     }
     case 'set_holiday_active': {
       adminOnly()
-      await env.DB.prepare('UPDATE taskms_work_holidays SET active=? WHERE id=?').bind(body.active === true ? 1 : 0, String(body.holiday_id)).run()
+      const hOrg = profile.org_id || 'org-global-era'
+      await env.DB.prepare('UPDATE taskms_work_holidays SET active=? WHERE id=? AND unit_id IN (SELECT id FROM taskms_business_units WHERE org_id=?)')
+        .bind(body.active === true ? 1 : 0, String(body.holiday_id), hOrg).run()
       return json({ success: true }, 200, req)
     }
     case 'authorize_holiday_work': {
@@ -1614,11 +1615,14 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
     }
     case 'update_achievement': {
       adminOnly()
+      const aOrg = profile.org_id || 'org-global-era'
       const id = String(body.achievement_id || '')
       if (Object.hasOwn(body, 'archived')) {
-        await env.DB.prepare('UPDATE taskms_work_achievements SET archived_at=?, updated_at=? WHERE id=?').bind(body.archived ? ts : null, ts, id).run()
+        await env.DB.prepare('UPDATE taskms_work_achievements SET archived_at=?, updated_at=? WHERE id=? AND unit_id IN (SELECT id FROM taskms_business_units WHERE org_id=?)')
+          .bind(body.archived ? ts : null, ts, id, aOrg).run()
       } else {
-        await env.DB.prepare('UPDATE taskms_work_achievements SET title=?, description=?, updated_at=? WHERE id=?').bind(safeText(body.title, 220), safeText(body.description, 5000), ts, id).run()
+        await env.DB.prepare('UPDATE taskms_work_achievements SET title=?, description=?, updated_at=? WHERE id=? AND unit_id IN (SELECT id FROM taskms_business_units WHERE org_id=?)')
+          .bind(safeText(body.title, 220), safeText(body.description, 5000), ts, id, aOrg).run()
       }
       return json({ success: true }, 200, req)
     }
@@ -2338,7 +2342,30 @@ Topic: """${topic}"""`
         safeText(body.reference_note ?? row.reference_note ?? '', 250) || null,
         ts, id
       ).run()
+      // Auto-send Aakash SMS when salary transitions to Paid
+      if (status === 'Paid' && String(row.status) !== 'Paid') {
+        try {
+          const staffRow = await env.DB.prepare('SELECT full_name, phone FROM taskms_profiles WHERE id=?').bind(row.user_id).first<{ full_name: string; phone: string | null }>()
+          if (staffRow?.phone && normalizeNepalPhone(staffRow.phone)) {
+            await sendAakashSms(env, orgId, staffRow.phone, `Global Era TaskMS: Dear ${staffRow.full_name}, your salary for ${row.month_name} (NPR ${Math.round(paid)}) has been marked PAID. Check My Payslips.`, 'salary_paid', myId)
+          }
+        } catch { /* non-blocking SMS */ }
+      }
       return json({ success: true, net_payable: net, status }, 200, req)
+    }
+    case 'send_rent_reminder': {
+      adminOnly()
+      const orgId = profile.org_id || 'org-global-era'
+      const rentId = String(body.rent_entry_id || '')
+      const rentRow = await env.DB.prepare('SELECT * FROM taskms_rent_entries WHERE id=? AND org_id=?').bind(rentId, orgId).first<{ month_name: string; total_payable: number; paid_amount: number; agreement_id: string }>()
+      if (!rentRow) throw new Error('Rent entry not found')
+      const agr = await env.DB.prepare('SELECT property_name, landlord_name, landlord_phone FROM taskms_rent_agreements WHERE id=?').bind(rentRow.agreement_id).first<{ property_name: string; landlord_name: string | null; landlord_phone: string | null }>()
+      const targetPhone = safeText(body.phone || profile.phone || agr?.landlord_phone || '', 25)
+      if (!normalizeNepalPhone(targetPhone)) throw new Error('Add a valid 10-digit Nepal mobile number first')
+      const due = Math.max(0, Math.round(Number(rentRow.total_payable) - Number(rentRow.paid_amount)))
+      const msg = `Global Era TaskMS Rent Reminder: ${agr?.property_name || 'Property'} (${rentRow.month_name}) — NPR ${due} due.`
+      const res = await sendAakashSms(env, orgId, targetPhone, msg, 'rent_reminder', myId)
+      return json({ ...res, message: msg }, 200, req)
     }
     case 'save_rent_agreement': {
       adminOnly()

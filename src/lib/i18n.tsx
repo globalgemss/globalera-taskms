@@ -30,6 +30,15 @@ const dict = {
   'nav.reports': { en: 'Reports', ne: 'रिपोर्ट' },
   'nav.payroll': { en: 'Payroll & Rent', ne: 'तलब र भाडा' },
   'nav.payslips': { en: 'My Payslips', ne: 'मेरो तलब रसिद' },
+  'pay.overview': { en: 'Overview', ne: 'सारांश' },
+  'pay.salary': { en: 'Payroll (Salary)', ne: 'तलब (Payroll)' },
+  'pay.setup': { en: 'Salary Setup', ne: 'तलब सेटअप' },
+  'pay.rent': { en: 'Rent & Utilities', ne: 'भाडा र बिजुली/पानी' },
+  'pay.generate': { en: 'Generate from Attendance', ne: 'हाजिरीबाट निकाल्नुहोस्' },
+  'pay.closeYear': { en: 'Close Year', ne: 'वर्ष बन्द' },
+  'pay.printSlip': { en: 'Print Slip', ne: 'रसिद प्रिन्ट' },
+  'task.selfBadge': { en: 'Self Task', ne: 'मेरो काम' },
+  'task.markComplete': { en: 'Mark Complete', ne: 'पूरा भयो' },
 
   // Admin / secondary items
   'nav.team': { en: 'My Team', ne: 'मेरो टोली' },

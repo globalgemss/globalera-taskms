@@ -1,0 +1,19 @@
+{
+  "name": "Global Era TaskMS",
+  "short_name": "TaskMS",
+  "description": "Global Era Task, Attendance, Team Chat & Payroll Management System",
+  "start_url": "/dashboard",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#f4f6f9",
+  "theme_color": "#142b4c",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
