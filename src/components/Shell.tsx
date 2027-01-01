@@ -7,6 +7,7 @@ import {useI18n,type I18nKey} from '../lib/i18n'
 import {GlobalSearch} from './GlobalSearch'
 import {SectionTabs} from './SectionTabs'
 import {NoticeBanner} from './NoticeBanner'
+import {FloatingChat} from './FloatingChat'
 import {useQueryClient,useQuery} from '@tanstack/react-query'
 import {useAuth} from '../lib/auth'
 import {useUnit} from '../lib/units'
@@ -169,5 +170,6 @@ export function Shell({children}:{children:ReactNode}){
     <NavLink to="/settings"><UserRound size={20}/><span>{t('mob.profile')}</span></NavLink>
   </nav>
   <GlobalSearch open={showSearch} onClose={()=>setShowSearch(false)}/>
+  <FloatingChat unreadCount={unreadChat}/>
  </div>
 }
