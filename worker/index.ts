@@ -345,6 +345,30 @@ async function addAudit(env: Env, actorId: string, action: string, entityType: s
     'INSERT INTO taskms_audit_logs (id, actor_id, action, entity_type, entity_id, details, created_at) VALUES (?,?,?,?,?,?,?)'
   ).bind(crypto.randomUUID(), actorId, action, entityType, entityId, JSON.stringify(details), nowIso()).run()
 }
+async function ensurePersonalDriveFolder(env: Env, orgId: string, userId: string, fullName: string, userCode: string, ts: string): Promise<string> {
+  let root = await env.DB.prepare(
+    "SELECT id FROM taskms_drive_folders WHERE org_id=? AND parent_id IS NULL AND name='Staff Drive' LIMIT 1"
+  ).bind(orgId).first<{ id: string }>()
+  if (!root) {
+    const rid = crypto.randomUUID()
+    await env.DB.prepare(
+      "INSERT INTO taskms_drive_folders (id, org_id, parent_id, name, color, visibility, is_starred, created_by, created_at, updated_at) VALUES (?,?,NULL,'Staff Drive','#0284c7','team_view',0,?,?,?)"
+    ).bind(rid, orgId, userId, ts, ts).run()
+    root = { id: rid }
+  }
+  let personal = await env.DB.prepare(
+    "SELECT id FROM taskms_drive_folders WHERE org_id=? AND parent_id=? AND visibility='personal' AND created_by=? LIMIT 1"
+  ).bind(orgId, root.id, userId).first<{ id: string }>()
+  if (!personal) {
+    const pid = crypto.randomUUID()
+    const folderName = `${fullName}${userCode ? ` · ${userCode}` : ''}`.slice(0, 100)
+    await env.DB.prepare(
+      "INSERT INTO taskms_drive_folders (id, org_id, parent_id, name, color, visibility, is_starred, created_by, created_at, updated_at) VALUES (?,?,?,?,'#059669','personal',0,?,?,?)"
+    ).bind(pid, orgId, root.id, folderName, userId, ts, ts).run()
+    personal = { id: pid }
+  }
+  return personal.id
+}
 async function addTimeline(env: Env, taskId: string, actorId: string, entryType: string, description: string, visibility = 'Team') {
   await env.DB.prepare(
     'INSERT INTO taskms_task_timeline (id, task_id, actor_id, entry_type, description, visibility, created_at) VALUES (?,?,?,?,?,?,?)'
@@ -1858,6 +1882,18 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
         'INSERT INTO taskms_chat_messages (id, org_id, unit_id, project_id, sender_id, recipient_id, body, attachment_url, attachment_name, reply_to_id, is_pinned, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,0,?)'
       ).bind(id, orgId, unitId, projectId, myId, recipientId, msgBody || 'Shared an attachment', attachmentUrl, safeText(body.attachment_name, 160) || null, body.reply_to_id ? String(body.reply_to_id) : null, ts).run()
 
+      // Auto-save shared chat attachments into sender's personal folder (Staff Drive / Name · EMP-XXXX)
+      if (attachmentUrl) {
+        try {
+          const personalFolderId = await ensurePersonalDriveFolder(env, orgId, myId, profile.full_name, String(profile.user_code || ''), ts)
+          const fName = safeText(body.attachment_name, 200) || attachmentUrl.split('/').pop() || 'Chat Attachment'
+          const note = recipientId ? 'Shared in Direct Message' : projectId ? 'Shared in Project Chat' : 'Shared in Team Chat'
+          await env.DB.prepare(
+            'INSERT INTO taskms_drive_files (id, org_id, folder_id, name, file_url, mime_type, size_bytes, notes, is_starred, uploaded_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,0,?,?,?)'
+          ).bind(crypto.randomUUID(), orgId, personalFolderId, fName, attachmentUrl, null, 0, note, myId, ts, ts).run()
+        } catch { /* non-blocking drive link */ }
+      }
+
       if (recipientId && recipientId !== myId) {
         await notifyUsers(env, [recipientId], `Direct message from ${profile.full_name}`, (msgBody || 'Sent an attachment').slice(0, 120))
       } else {
@@ -2609,8 +2645,12 @@ Topic: """${topic}"""`
           ).bind(crypto.randomUUID(), orgId, d.name, d.color, d.visibility, myId, ts, ts).run()
         }
       }
-      const canSeeVis = (v: string) => {
+      // Always ensure "Staff Drive" + caller's own personal folder exist
+      await ensurePersonalDriveFolder(env, orgId, myId, profile.full_name, String(profile.user_code || ''), ts)
+      const canSeeFolder = (f: Record<string, unknown>) => {
+        const v = String(f.visibility || 'team_view')
         if (profile.role === 'admin') return true
+        if (v === 'personal') return String(f.created_by) === myId
         if (profile.role === 'manager') return v !== 'admin'
         return v === 'team_view' || v === 'team_upload'
       }
@@ -2618,7 +2658,7 @@ Topic: """${topic}"""`
         env.DB.prepare('SELECT * FROM taskms_drive_folders WHERE org_id=? ORDER BY is_starred DESC, name').bind(orgId).all<Record<string, unknown>>(),
         env.DB.prepare('SELECT * FROM taskms_drive_files WHERE org_id=? ORDER BY is_starred DESC, created_at DESC LIMIT 500').bind(orgId).all<Record<string, unknown>>(),
       ])
-      const allFolders = (fRes.results || []).filter((f) => canSeeVis(String(f.visibility || 'team_view')))
+      const allFolders = (fRes.results || []).filter(canSeeFolder)
       const visibleFolderIds = new Set(allFolders.map((f) => String(f.id)))
       const allFiles = (fiRes.results || []).filter((fi) => {
         if (!fi.folder_id) return true
@@ -2681,9 +2721,11 @@ Topic: """${topic}"""`
       const orgId = profile.org_id || 'org-global-era'
       const folderId = body.folder_id ? String(body.folder_id) : null
       if (folderId) {
-        const f = await env.DB.prepare('SELECT id, visibility FROM taskms_drive_folders WHERE id=? AND org_id=?').bind(folderId, orgId).first<{ id: string; visibility: string }>()
+        const f = await env.DB.prepare('SELECT id, visibility, created_by FROM taskms_drive_folders WHERE id=? AND org_id=?').bind(folderId, orgId).first<{ id: string; visibility: string; created_by: string | null }>()
         if (!f) throw new Error('Folder not found')
-        if (profile.role === 'staff' && f.visibility !== 'team_upload') throw new Error('This folder is view-only for staff')
+        const isOwnPersonal = f.visibility === 'personal' && String(f.created_by) === myId
+        if (f.visibility === 'personal' && !isOwnPersonal && profile.role !== 'admin') throw new Error('Access denied to private personal folder')
+        if (profile.role === 'staff' && f.visibility !== 'team_upload' && !isOwnPersonal) throw new Error('This folder is view-only for staff')
         if (profile.role === 'manager' && f.visibility === 'admin') throw new Error('Access denied to Admin-Only folder')
       } else if (profile.role === 'staff') {
         throw new Error('Staff must upload inside a Team Upload folder')

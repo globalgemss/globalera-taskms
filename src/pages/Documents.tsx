@@ -37,7 +37,7 @@ import { useI18n } from '../lib/i18n'
 import { Badge, Btn, Card, Empty, Field, Loader, PageTitle, SearchInput, Select, Surface, TextInput } from '../components/UI'
 import { dateLabel } from '../lib/utils'
 
-type Visibility = 'admin' | 'manager' | 'team_view' | 'team_upload'
+type Visibility = 'admin' | 'manager' | 'team_view' | 'team_upload' | 'personal'
 type DriveViewMode = 'xlarge' | 'large' | 'medium' | 'small' | 'list' | 'details' | 'tiles' | 'content'
 type SidePane = 'none' | 'details' | 'preview'
 
@@ -70,6 +70,7 @@ const VIS_META: Record<Visibility, { label: string; badge: string }> = {
   manager: { label: 'Admin + Manager', badge: 'Waiting' },
   team_view: { label: 'All Staff (View Only)', badge: 'In Progress' },
   team_upload: { label: 'All Staff (Can Upload)', badge: 'Completed' },
+  personal: { label: 'Personal (Owner + Admin)', badge: 'Completed' },
 }
 
 function fmtSize(bytes: number) {
@@ -137,7 +138,7 @@ export default function Documents() {
   const currentFolder = currentFolderId ? folderMap.get(currentFolderId) || null : null
   const isAdmin = profile?.role === 'admin'
   const isManager = profile?.role === 'manager' || isAdmin
-  const canUploadHere = isManager || currentFolder?.visibility === 'team_upload'
+  const canUploadHere = isManager || currentFolder?.visibility === 'team_upload' || currentFolder?.visibility === 'personal'
 
   const breadcrumbs = useMemo(() => {
     const chain: DriveFolder[] = []
