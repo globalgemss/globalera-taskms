@@ -2253,20 +2253,23 @@ Topic: """${topic}"""`
       const orgRow = await env.DB.prepare('SELECT weekly_off_days FROM taskms_organizations WHERE id=?').bind(orgId).first<{ weekly_off_days: string | null }>()
       const defaultOff = String(orgRow?.weekly_off_days ?? '6')
 
-      const [staffRes, salRes, attRes, lvRes] = await Promise.all([
+      const [staffRes, salRes, attRes, lvRes, exRes] = await Promise.all([
         env.DB.prepare("SELECT id, weekly_off_days FROM taskms_profiles WHERE org_id=? AND status='Active'").bind(orgId).all<{ id: string; weekly_off_days: string | null }>(),
         env.DB.prepare('SELECT * FROM taskms_salary_profiles WHERE org_id=?').bind(orgId).all<{ user_id: string; basic_salary: number; allowance: number; tax_percent: number }>(),
         env.DB.prepare("SELECT user_id, work_date FROM taskms_attendance WHERE org_id=? AND work_date>=? AND work_date<=? AND status='Present'").bind(orgId, startStr, endStr).all<{ user_id: string; work_date: string }>(),
         env.DB.prepare("SELECT user_id, start_date, end_date FROM taskms_leave_requests WHERE org_id=? AND status='Approved' AND end_date>=? AND start_date<=?").bind(orgId, startStr, endStr).all<{ user_id: string; start_date: string; end_date: string }>(),
+        env.DB.prepare('SELECT id, user_id, manual_deduction, bonus FROM taskms_payroll_entries WHERE fiscal_year_id=? AND month_no=?').bind(fyId, monthNo).all<{ id: string; user_id: string; manual_deduction: number; bonus: number }>(),
       ])
 
       const salMap = new Map((salRes.results || []).map((s) => [s.user_id, s]))
+      const exMap = new Map((exRes.results || []).map((e) => [e.user_id, e]))
       const attMap = new Map<string, Set<string>>()
       for (const a of attRes.results || []) {
         if (!attMap.has(a.user_id)) attMap.set(a.user_id, new Set())
         attMap.get(a.user_id)!.add(a.work_date)
       }
 
+      const stmts: D1PreparedStatement[] = []
       let count = 0
       for (const st of staffRes.results || []) {
         const sp = salMap.get(st.id)
@@ -2292,7 +2295,7 @@ Topic: """${topic}"""`
         const dailyRate = totalWorkDays > 0 ? basic / totalWorkDays : 0
         const absentDed = Math.round(absentDays * dailyRate)
 
-        const existing = await env.DB.prepare('SELECT id, manual_deduction, bonus FROM taskms_payroll_entries WHERE fiscal_year_id=? AND user_id=? AND month_no=?').bind(fyId, st.id, monthNo).first<{ id: string; manual_deduction: number; bonus: number }>()
+        const existing = exMap.get(st.id)
         const manDed = Number(existing?.manual_deduction || 0)
         const bonus = Number(existing?.bonus || 0)
         const taxable = Math.max(0, basic + allowance + bonus - absentDed - manDed)
@@ -2300,17 +2303,22 @@ Topic: """${topic}"""`
         const net = Math.max(0, Math.round(taxable - taxAmt))
 
         if (existing) {
-          await env.DB.prepare(
-            `UPDATE taskms_payroll_entries SET working_days=?, present_days=?, approved_leave_days=?, absent_days=?, basic_salary=?, allowance=?, absent_deduction=?, tax_amount=?, net_payable=?, updated_at=? WHERE id=?`
-          ).bind(totalWorkDays, presentDays, approvedLeaveDays, absentDays, basic, allowance, absentDed, taxAmt, net, ts, existing.id).run()
+          stmts.push(
+            env.DB.prepare(
+              `UPDATE taskms_payroll_entries SET working_days=?, present_days=?, approved_leave_days=?, absent_days=?, basic_salary=?, allowance=?, absent_deduction=?, tax_amount=?, net_payable=?, updated_at=? WHERE id=?`
+            ).bind(totalWorkDays, presentDays, approvedLeaveDays, absentDays, basic, allowance, absentDed, taxAmt, net, ts, existing.id)
+          )
         } else {
-          await env.DB.prepare(
-            `INSERT INTO taskms_payroll_entries (id, org_id, fiscal_year_id, user_id, month_no, month_name, working_days, present_days, approved_leave_days, absent_days, basic_salary, allowance, absent_deduction, manual_deduction, bonus, tax_amount, net_payable, paid_amount, status, created_at, updated_at)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,?,0,'Pending',?,?)`
-          ).bind(crypto.randomUUID(), orgId, fyId, st.id, monthNo, monthName, totalWorkDays, presentDays, approvedLeaveDays, absentDays, basic, allowance, absentDed, taxAmt, net, ts, ts).run()
+          stmts.push(
+            env.DB.prepare(
+              `INSERT INTO taskms_payroll_entries (id, org_id, fiscal_year_id, user_id, month_no, month_name, working_days, present_days, approved_leave_days, absent_days, basic_salary, allowance, absent_deduction, manual_deduction, bonus, tax_amount, net_payable, paid_amount, status, created_at, updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,?,0,'Pending',?,?)`
+            ).bind(crypto.randomUUID(), orgId, fyId, st.id, monthNo, monthName, totalWorkDays, presentDays, approvedLeaveDays, absentDays, basic, allowance, absentDed, taxAmt, net, ts, ts)
+          )
         }
         count++
       }
+      if (stmts.length) await env.DB.batch(stmts)
       return json({ generated: count, month_name: monthName, window: { start: startStr, end: endStr } }, 200, req)
     }
     case 'update_payroll_entry': {

@@ -388,7 +388,7 @@ export function TrelloTaskModal({
       <div className="trello-sheet" role="dialog" aria-modal="true" aria-label={task.title}>
         {task.cover_value && (
           coverIsImg
-            ? <img src={task.cover_value} alt="cover" style={{ width: '100%', height: 110, objectFit: 'cover', display: 'block' }} />
+            ? <img src={task.cover_value} alt="cover" loading="lazy" decoding="async" style={{ width: '100%', height: 110, objectFit: 'cover', display: 'block' }} />
             : <div style={{ width: '100%', height: 14, background: task.cover_value }} />
         )}
         <div className="trello-head">

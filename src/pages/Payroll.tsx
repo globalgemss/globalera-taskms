@@ -513,8 +513,8 @@ export default function Payroll() {
                         <td><Badge value={p.status === 'Paid' ? 'Completed' : p.status === 'Partial' ? 'In Progress' : 'Waiting'}>{p.status}</Badge></td>
                         <td style={{ textAlign: 'right' }}>
                           <div className="tbl-actions">
-                            {!fyClosed && <button type="button" className="tbl-icon-btn" title="Edit Bonus / Deduction / Payment" onClick={() => openEditPay(p)}><Edit3 size={15} /></button>}
-                            <button type="button" className="tbl-icon-btn" title="Print Salary Slip" onClick={() => setSlip(p)}><Printer size={15} /></button>
+                            {!fyClosed && <button type="button" className="tbl-icon-btn" title="Edit Bonus / Deduction / Payment" aria-label={`Edit payroll for ${st?.full_name || 'staff'}`} onClick={() => openEditPay(p)}><Edit3 size={15} /></button>}
+                            <button type="button" className="tbl-icon-btn" title="Print Salary Slip" aria-label={`Print salary slip for ${st?.full_name || 'staff'}`} onClick={() => setSlip(p)}><Printer size={15} /></button>
                           </div>
                         </td>
                       </tr>
@@ -636,9 +636,9 @@ export default function Payroll() {
                           <td><Badge value={r.status === 'Paid' ? 'Completed' : r.status === 'Partial' ? 'In Progress' : 'Waiting'}>{r.status}</Badge></td>
                           <td style={{ textAlign: 'right' }}>
                             <div className="tbl-actions">
-                              {!fyClosed && <button type="button" className="tbl-icon-btn" title="Update Utilities & Payment" onClick={() => openEditRent(r)}><Edit3 size={15} /></button>}
-                              {r.status !== 'Paid' && <button type="button" className="tbl-icon-btn" title="Send Rent Reminder SMS" disabled={busy} onClick={() => void sendRentReminder(r)}><MessageSquare size={15} /></button>}
-                              <button type="button" className="tbl-icon-btn" title="Print Rent Voucher" onClick={() => setRentSlip(r)}><Printer size={15} /></button>
+                              {!fyClosed && <button type="button" className="tbl-icon-btn" title="Update Utilities & Payment" aria-label={`Edit rent for ${agr?.property_name || 'property'}`} onClick={() => openEditRent(r)}><Edit3 size={15} /></button>}
+                              {r.status !== 'Paid' && <button type="button" className="tbl-icon-btn" title="Send Rent Reminder SMS" aria-label={`Send rent reminder for ${agr?.property_name || 'property'}`} disabled={busy} onClick={() => void sendRentReminder(r)}><MessageSquare size={15} /></button>}
+                              <button type="button" className="tbl-icon-btn" title="Print Rent Voucher" aria-label={`Print rent voucher for ${agr?.property_name || 'property'}`} onClick={() => setRentSlip(r)}><Printer size={15} /></button>
                             </div>
                           </td>
                         </tr>

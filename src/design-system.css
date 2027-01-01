@@ -1606,6 +1606,25 @@ body {
 }
 .drive-thumb-sq img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
+/* 10-Gate UI Accessibility & Reduced Motion Polish */
+:is(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+.tcard-ultra:focus-visible,
+.drive-item:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 /* Quick View Pop-up Layout */
 .qv-focus-banner {
   display: flex;

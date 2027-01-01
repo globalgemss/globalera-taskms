@@ -312,7 +312,7 @@ export default function Tasks(){
      const cardLabels=parseTaskLabels(t.labels_json)
      const coverIsImg=Boolean(t.cover_value&&/^https?:|^\/api\//.test(t.cover_value))
      return <div className={`task-card-pro tcard-ultra ${taskToneClass(t)}`} key={t.id}>
-      {t.cover_value&&(coverIsImg?<img src={t.cover_value} alt="cover" className="tcard-cover-img"/>:<div className="tcard-cover-strip" style={{background:t.cover_value}}/>)}
+      {t.cover_value&&(coverIsImg?<img src={t.cover_value} alt="cover" loading="lazy" decoding="async" className="tcard-cover-img"/>:<div className="tcard-cover-strip" style={{background:t.cover_value}}/>)}
       <div className="task-card-pro-head">
        <div style={{display:'flex',alignItems:'center',gap:8,minWidth:0}}>
         <span className="task-mini-icon"><ListTodo size={16}/></span>

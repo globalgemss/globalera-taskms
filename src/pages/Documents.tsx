@@ -323,7 +323,7 @@ export default function Documents() {
                   {foldersHere.map((f) => {
                     const childCount = allFiles.filter((x) => x.folder_id === f.id && !x.archived_at).length + allFolders.filter((x) => x.parent_id === f.id && !x.archived_at).length
                     return (
-                      <div key={f.id} className="drive-item drive-item-row" style={{ borderLeft: `4px solid ${f.color}` }} onClick={() => { setCurrentFolderId(f.id); setSelectedFileId(null) }}>
+                      <div key={f.id} role="button" tabIndex={0} aria-label={`Open folder ${f.name}`} className="drive-item drive-item-row" style={{ borderLeft: `4px solid ${f.color}` }} onClick={() => { setCurrentFolderId(f.id); setSelectedFileId(null) }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setCurrentFolderId(f.id); setSelectedFileId(null) } }}>
                         <span className="task-mini-icon" style={{ background: `${f.color}18`, color: f.color, flexShrink: 0 }}>
                           <Folder size={18} fill={`${f.color}30`} />
                         </span>
@@ -335,10 +335,10 @@ export default function Documents() {
                           </div>
                         </div>
                         <div style={{ display: 'flex' }} onClick={(e) => e.stopPropagation()}>
-                          <button type="button" className="tbl-icon-btn" onClick={(e) => void toggleStarFolder(f, e)}>
+                          <button type="button" className="tbl-icon-btn" title="Star" aria-label={`Star folder ${f.name}`} onClick={(e) => void toggleStarFolder(f, e)}>
                             <Star size={13} fill={f.is_starred ? '#f59e0b' : 'none'} style={{ color: f.is_starred ? '#f59e0b' : undefined }} />
                           </button>
-                          {isManager && <button type="button" className="tbl-icon-btn" onClick={() => { setFolderForm({ id: f.id, name: f.name, color: f.color, visibility: f.visibility }); setFolderModal(true) }}><Edit3 size={13} /></button>}
+                          {isManager && <button type="button" className="tbl-icon-btn" aria-label={`Edit folder ${f.name}`} onClick={() => { setFolderForm({ id: f.id, name: f.name, color: f.color, visibility: f.visibility }); setFolderModal(true) }}><Edit3 size={13} /></button>}
                         </div>
                       </div>
                     )
@@ -354,7 +354,9 @@ export default function Documents() {
                       <div
                         key={fi.id}
                         className={`drive-item ${selectedFile?.id === fi.id ? 'selected' : ''}`}
+                        role="button" tabIndex={0} aria-label={`Select file ${fi.name}`}
                         onClick={() => setSelectedFileId(fi.id)}
+                        onKeyDown={(e) => { if (e.key === 'Enter') setPreviewFile(fi); else if (e.key === ' ') { e.preventDefault(); setSelectedFileId(fi.id) } }}
                         onDoubleClick={() => setPreviewFile(fi)}
                       >
                         {renderThumb(fi)}
