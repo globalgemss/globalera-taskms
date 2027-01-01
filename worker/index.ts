@@ -1642,6 +1642,17 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       ).bind(lat, lng, radius, ips || null, mode, orgId).run()
       return json({ success: true, attendance_mode: mode, office_radius_m: radius, office_ip_allowlist: ips }, 200, req)
     }
+    case 'set_profile_avatar': {
+      const targetId = String(body.user_id || myId)
+      const orgId = profile.org_id || 'org-global-era'
+      if (targetId !== myId) adminOnly()
+      const target = await env.DB.prepare('SELECT id, org_id FROM taskms_profiles WHERE id=?').bind(targetId).first<{ id: string; org_id: string }>()
+      if (!target || (target.org_id || 'org-global-era') !== orgId) throw new Error('User not found')
+      const urlVal = body.avatar_url ? safeText(body.avatar_url, 1000) : null
+      if (urlVal && !isSafeUrl(urlVal)) throw new Error('Invalid avatar URL')
+      await env.DB.prepare('UPDATE taskms_profiles SET avatar_url=? WHERE id=?').bind(urlVal, targetId).run()
+      return json({ success: true, avatar_url: urlVal }, 200, req)
+    }
     case 'list_biometric_devices': {
       adminOnly()
       const orgId = profile.org_id || 'org-global-era'

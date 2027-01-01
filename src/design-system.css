@@ -2280,3 +2280,79 @@ body {
   .fchat-mobile-chat .fchat-right { display: flex; }
   .fchat-mobile-chat .fchat-back { display: inline-flex; }
 }
+
+/* ==========================================================================
+   Team & Users — People (Photo View) & Live Attendance Dot
+   ========================================================================== */
+.people-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(185px, 1fr));
+  gap: 14px;
+}
+.person-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 10px;
+  padding: 20px 14px 16px;
+  border-radius: var(--r-xl);
+  border: 1px solid var(--ds-border);
+  background: var(--ds-surface-subtle);
+  cursor: pointer;
+  transition: transform .15s ease, border-color .15s ease, box-shadow .15s ease;
+}
+.person-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--blue);
+  box-shadow: var(--shadow-md);
+}
+.person-avatar-wrap {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+.person-avatar-img,
+.person-avatar-fallback {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 3px solid var(--ds-surface);
+  display: grid;
+  place-items: center;
+  font-weight: 800;
+}
+.person-status-dot {
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  border-radius: 50%;
+  border: 2px solid var(--ds-surface);
+}
+.dot-online { background: #10b981; }
+.dot-offline { background: #94a3b8; }
+.person-card-name {
+  font-size: var(--fs-sm);
+  font-weight: 700;
+  color: var(--ds-text);
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.person-card-role {
+  font-size: var(--fs-xs);
+  color: var(--ds-text-muted);
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.person-card-chips {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+}
