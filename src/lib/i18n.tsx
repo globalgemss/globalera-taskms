@@ -28,6 +28,8 @@ const dict = {
   'nav.calendar': { en: 'Calendar & Plan', ne: 'पात्रो र योजना' },
   'nav.notices': { en: 'Notices', ne: 'सूचना' },
   'nav.reports': { en: 'Reports', ne: 'रिपोर्ट' },
+  'nav.payroll': { en: 'Payroll & Rent', ne: 'तलब र भाडा' },
+  'nav.payslips': { en: 'My Payslips', ne: 'मेरो तलब रसिद' },
 
   // Admin / secondary items
   'nav.team': { en: 'My Team', ne: 'मेरो टोली' },

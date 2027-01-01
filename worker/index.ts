@@ -2117,6 +2117,310 @@ Topic: """${topic}"""`
       const draft = JSON.parse(raw) as { title?: string; message?: string; priority?: string }
       return json({ draft }, 200, req)
     }
+
+    // ========== FISCAL YEAR (SHRAWAN-ASHADH), PAYROLL & RENT ==========
+    case 'payroll_overview': {
+      const orgId = profile.org_id || 'org-global-era'
+      const BS_MONTHS = ['Shrawan', 'Bhadra', 'Ashwin', 'Kartik', 'Mangsir', 'Poush', 'Magh', 'Falgun', 'Chaitra', 'Baisakh', 'Jestha', 'Ashadh']
+      let fyRows = (await env.DB.prepare('SELECT * FROM taskms_fiscal_years WHERE org_id=? ORDER BY bs_start_year DESC').bind(orgId).all<Record<string, unknown>>()).results || []
+      if (!fyRows.length) {
+        // Default Nepal FY from today's AD date (Shrawan starts ~July 16)
+        const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kathmandu' })
+        const [yStr, mStr] = today.split('-')
+        const y = Number(yStr)
+        const m = Number(mStr)
+        const bsStart = m >= 7 ? y + 57 : y + 56
+        const adStartYear = m >= 7 ? y : y - 1
+        const fyId = crypto.randomUUID()
+        const label = `${bsStart}/${String((bsStart + 1) % 100).padStart(2, '0')}`
+        await env.DB.prepare(
+          "INSERT INTO taskms_fiscal_years (id, org_id, label, bs_start_year, start_date, end_date, status, created_at) VALUES (?,?,?,?,?,?,'Open',?)"
+        ).bind(fyId, orgId, label, bsStart, `${adStartYear}-07-16`, `${adStartYear + 1}-07-15`, ts).run()
+        fyRows = (await env.DB.prepare('SELECT * FROM taskms_fiscal_years WHERE org_id=? ORDER BY bs_start_year DESC').bind(orgId).all<Record<string, unknown>>()).results || []
+      }
+      const requestedFyId = String(body.fiscal_year_id || '')
+      const activeFy = fyRows.find((r) => String(r.id) === requestedFyId) || fyRows.find((r) => r.status === 'Open') || fyRows[0]
+      const fyId = String(activeFy.id)
+
+      if (profile.role !== 'admin') {
+        // Staff / Manager: strictly own salary slips only!
+        const mySlips = (await env.DB.prepare(
+          'SELECT * FROM taskms_payroll_entries WHERE org_id=? AND fiscal_year_id=? AND user_id=? ORDER BY month_no DESC'
+        ).bind(orgId, fyId, myId).all()).results || []
+        return json({
+          fiscal_years: fyRows,
+          active_fy: activeFy,
+          months: BS_MONTHS,
+          payroll_entries: mySlips,
+          is_admin: false,
+        }, 200, req)
+      }
+
+      const [staffRes, salProfRes, payRes, rentAgrRes, rentEntRes] = await Promise.all([
+        env.DB.prepare("SELECT id, user_code, full_name, role, designation, phone, status, weekly_off_days FROM taskms_profiles WHERE org_id=? ORDER BY full_name").bind(orgId).all(),
+        env.DB.prepare('SELECT * FROM taskms_salary_profiles WHERE org_id=?').bind(orgId).all(),
+        env.DB.prepare('SELECT * FROM taskms_payroll_entries WHERE org_id=? AND fiscal_year_id=? ORDER BY month_no DESC, user_id').bind(orgId, fyId).all(),
+        env.DB.prepare('SELECT * FROM taskms_rent_agreements WHERE org_id=? ORDER BY status, property_name').bind(orgId).all(),
+        env.DB.prepare('SELECT * FROM taskms_rent_entries WHERE org_id=? AND fiscal_year_id=? ORDER BY month_no DESC, agreement_id').bind(orgId, fyId).all(),
+      ])
+      return json({
+        fiscal_years: fyRows,
+        active_fy: activeFy,
+        months: BS_MONTHS,
+        staff: staffRes.results || [],
+        salary_profiles: salProfRes.results || [],
+        payroll_entries: payRes.results || [],
+        rent_agreements: rentAgrRes.results || [],
+        rent_entries: rentEntRes.results || [],
+        is_admin: true,
+      }, 200, req)
+    }
+    case 'close_fiscal_year': {
+      adminOnly()
+      const orgId = profile.org_id || 'org-global-era'
+      const fyId = String(body.fiscal_year_id || '')
+      const fy = await env.DB.prepare('SELECT * FROM taskms_fiscal_years WHERE id=? AND org_id=?').bind(fyId, orgId).first<{ id: string; label: string; bs_start_year: number; start_date: string; end_date: string; status: string }>()
+      if (!fy) throw new Error('Fiscal year not found')
+      if (fy.status === 'Closed') throw new Error('Fiscal year is already closed')
+      await env.DB.prepare("UPDATE taskms_fiscal_years SET status='Closed', closed_at=?, closed_by=? WHERE id=?").bind(ts, myId, fy.id).run()
+
+      // Auto-open next fiscal year (e.g. 2083/84 -> 2084/85)
+      const nextBs = Number(fy.bs_start_year) + 1
+      const nextLabel = `${nextBs}/${String((nextBs + 1) % 100).padStart(2, '0')}`
+      const nextAdYear = Number(String(fy.start_date).slice(0, 4)) + 1
+      const existingNext = await env.DB.prepare('SELECT id FROM taskms_fiscal_years WHERE org_id=? AND label=?').bind(orgId, nextLabel).first<{ id: string }>()
+      let nextFyId = existingNext?.id || crypto.randomUUID()
+      if (!existingNext) {
+        await env.DB.prepare(
+          "INSERT INTO taskms_fiscal_years (id, org_id, label, bs_start_year, start_date, end_date, status, created_at) VALUES (?,?,?,?,?,?,'Open',?)"
+        ).bind(nextFyId, orgId, nextLabel, nextBs, `${nextAdYear}-07-16`, `${nextAdYear + 1}-07-15`, ts).run()
+      }
+      // Apply annual increment % on active rent agreements
+      const agrs = (await env.DB.prepare("SELECT id, monthly_rent, annual_increment_pct FROM taskms_rent_agreements WHERE org_id=? AND status='Active' AND annual_increment_pct > 0").bind(orgId).all<{ id: string; monthly_rent: number; annual_increment_pct: number }>()).results || []
+      for (const a of agrs) {
+        const nextRent = Math.round(Number(a.monthly_rent) * (1 + Number(a.annual_increment_pct) / 100))
+        await env.DB.prepare('UPDATE taskms_rent_agreements SET monthly_rent=?, updated_at=? WHERE id=?').bind(nextRent, ts, a.id).run()
+      }
+      await addAudit(env, myId, 'FISCAL_YEAR_CLOSED', 'fiscal_year', fy.id, { closed: fy.label, opened: nextLabel })
+      return json({ closed: fy.label, next_fiscal_year_id: nextFyId, next_label: nextLabel }, 200, req)
+    }
+    case 'save_salary_profile': {
+      adminOnly()
+      const orgId = profile.org_id || 'org-global-era'
+      const userId = String(body.user_id || '')
+      if (!userId) throw new Error('Staff user required')
+      const basic = Math.max(0, Number(body.basic_salary) || 0)
+      const allowance = Math.max(0, Number(body.allowance) || 0)
+      const taxPct = Math.min(50, Math.max(0, Number(body.tax_percent) || 0))
+      const account = safeText(body.payment_account, 120) || null
+      await env.DB.prepare(
+        `INSERT INTO taskms_salary_profiles (id, org_id, user_id, basic_salary, allowance, tax_percent, payment_account, updated_at)
+         VALUES (?,?,?,?,?,?,?,?)
+         ON CONFLICT(org_id, user_id) DO UPDATE SET basic_salary=excluded.basic_salary, allowance=excluded.allowance, tax_percent=excluded.tax_percent, payment_account=excluded.payment_account, updated_at=excluded.updated_at`
+      ).bind(crypto.randomUUID(), orgId, userId, basic, allowance, taxPct, account, ts).run()
+      return json({ success: true }, 200, req)
+    }
+    case 'generate_payroll_month': {
+      adminOnly()
+      const orgId = profile.org_id || 'org-global-era'
+      const BS_MONTHS = ['Shrawan', 'Bhadra', 'Ashwin', 'Kartik', 'Mangsir', 'Poush', 'Magh', 'Falgun', 'Chaitra', 'Baisakh', 'Jestha', 'Ashadh']
+      const fyId = String(body.fiscal_year_id || '')
+      const monthNo = Math.min(12, Math.max(1, Number(body.month_no) || 1))
+      const monthName = BS_MONTHS[monthNo - 1]
+      const fy = await env.DB.prepare('SELECT * FROM taskms_fiscal_years WHERE id=? AND org_id=?').bind(fyId, orgId).first<{ id: string; start_date: string; status: string }>()
+      if (!fy) throw new Error('Fiscal year not found')
+      if (fy.status === 'Closed') throw new Error('This fiscal year is closed and locked')
+
+      // Compute AD window for this Shrawan-based month (month 1 = July 16..Aug 15, etc.)
+      const startAdYear = Number(String(fy.start_date).slice(0, 4))
+      const winStart = new Date(Date.UTC(startAdYear, 6 + (monthNo - 1), 16))
+      const winEnd = new Date(Date.UTC(startAdYear, 6 + monthNo, 15))
+      const startStr = winStart.toISOString().slice(0, 10)
+      const endStr = winEnd.toISOString().slice(0, 10)
+      const todayStr = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kathmandu' })
+      const countEndStr = endStr > todayStr && startStr <= todayStr ? todayStr : endStr
+
+      const orgRow = await env.DB.prepare('SELECT weekly_off_days FROM taskms_organizations WHERE id=?').bind(orgId).first<{ weekly_off_days: string | null }>()
+      const defaultOff = String(orgRow?.weekly_off_days ?? '6')
+
+      const [staffRes, salRes, attRes, lvRes] = await Promise.all([
+        env.DB.prepare("SELECT id, weekly_off_days FROM taskms_profiles WHERE org_id=? AND status='Active'").bind(orgId).all<{ id: string; weekly_off_days: string | null }>(),
+        env.DB.prepare('SELECT * FROM taskms_salary_profiles WHERE org_id=?').bind(orgId).all<{ user_id: string; basic_salary: number; allowance: number; tax_percent: number }>(),
+        env.DB.prepare("SELECT user_id, work_date FROM taskms_attendance WHERE org_id=? AND work_date>=? AND work_date<=? AND status='Present'").bind(orgId, startStr, endStr).all<{ user_id: string; work_date: string }>(),
+        env.DB.prepare("SELECT user_id, start_date, end_date FROM taskms_leave_requests WHERE org_id=? AND status='Approved' AND end_date>=? AND start_date<=?").bind(orgId, startStr, endStr).all<{ user_id: string; start_date: string; end_date: string }>(),
+      ])
+
+      const salMap = new Map((salRes.results || []).map((s) => [s.user_id, s]))
+      const attMap = new Map<string, Set<string>>()
+      for (const a of attRes.results || []) {
+        if (!attMap.has(a.user_id)) attMap.set(a.user_id, new Set())
+        attMap.get(a.user_id)!.add(a.work_date)
+      }
+
+      let count = 0
+      for (const st of staffRes.results || []) {
+        const sp = salMap.get(st.id)
+        const basic = Number(sp?.basic_salary || 0)
+        const allowance = Number(sp?.allowance || 0)
+        const taxPct = Number(sp?.tax_percent || 0)
+        const offSet = new Set((st.weekly_off_days ?? defaultOff).split(',').map((x) => Number(x.trim())).filter((n) => Number.isInteger(n)))
+
+        let totalWorkDays = 0
+        let elapsedWorkDays = 0
+        let approvedLeaveDays = 0
+        const myLeaves = (lvRes.results || []).filter((l) => l.user_id === st.id)
+        for (let d = new Date(winStart); d <= winEnd; d.setUTCDate(d.getUTCDate() + 1)) {
+          const day = d.getUTCDay()
+          if (offSet.has(day)) continue
+          totalWorkDays++
+          const ds = d.toISOString().slice(0, 10)
+          if (ds <= countEndStr) elapsedWorkDays++
+          if (myLeaves.some((l) => ds >= l.start_date && ds <= l.end_date)) approvedLeaveDays++
+        }
+        const presentDays = attMap.get(st.id)?.size || 0
+        const absentDays = startStr > todayStr ? 0 : Math.max(0, elapsedWorkDays - presentDays - approvedLeaveDays)
+        const dailyRate = totalWorkDays > 0 ? basic / totalWorkDays : 0
+        const absentDed = Math.round(absentDays * dailyRate)
+
+        const existing = await env.DB.prepare('SELECT id, manual_deduction, bonus FROM taskms_payroll_entries WHERE fiscal_year_id=? AND user_id=? AND month_no=?').bind(fyId, st.id, monthNo).first<{ id: string; manual_deduction: number; bonus: number }>()
+        const manDed = Number(existing?.manual_deduction || 0)
+        const bonus = Number(existing?.bonus || 0)
+        const taxable = Math.max(0, basic + allowance + bonus - absentDed - manDed)
+        const taxAmt = Math.round((taxable * taxPct) / 100)
+        const net = Math.max(0, Math.round(taxable - taxAmt))
+
+        if (existing) {
+          await env.DB.prepare(
+            `UPDATE taskms_payroll_entries SET working_days=?, present_days=?, approved_leave_days=?, absent_days=?, basic_salary=?, allowance=?, absent_deduction=?, tax_amount=?, net_payable=?, updated_at=? WHERE id=?`
+          ).bind(totalWorkDays, presentDays, approvedLeaveDays, absentDays, basic, allowance, absentDed, taxAmt, net, ts, existing.id).run()
+        } else {
+          await env.DB.prepare(
+            `INSERT INTO taskms_payroll_entries (id, org_id, fiscal_year_id, user_id, month_no, month_name, working_days, present_days, approved_leave_days, absent_days, basic_salary, allowance, absent_deduction, manual_deduction, bonus, tax_amount, net_payable, paid_amount, status, created_at, updated_at)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,0,0,?,?,0,'Pending',?,?)`
+          ).bind(crypto.randomUUID(), orgId, fyId, st.id, monthNo, monthName, totalWorkDays, presentDays, approvedLeaveDays, absentDays, basic, allowance, absentDed, taxAmt, net, ts, ts).run()
+        }
+        count++
+      }
+      return json({ generated: count, month_name: monthName, window: { start: startStr, end: endStr } }, 200, req)
+    }
+    case 'update_payroll_entry': {
+      adminOnly()
+      const orgId = profile.org_id || 'org-global-era'
+      const id = String(body.id || '')
+      const row = await env.DB.prepare('SELECT * FROM taskms_payroll_entries WHERE id=? AND org_id=?').bind(id, orgId).first<Record<string, unknown>>()
+      if (!row) throw new Error('Payroll entry not found')
+      const fy = await env.DB.prepare('SELECT status FROM taskms_fiscal_years WHERE id=?').bind(row.fiscal_year_id).first<{ status: string }>()
+      if (fy?.status === 'Closed') throw new Error('Closed fiscal year cannot be edited')
+      const sal = await env.DB.prepare('SELECT tax_percent FROM taskms_salary_profiles WHERE org_id=? AND user_id=?').bind(orgId, row.user_id).first<{ tax_percent: number }>()
+      const taxPct = Number(sal?.tax_percent || 0)
+
+      const basic = Object.hasOwn(body, 'basic_salary') ? Math.max(0, Number(body.basic_salary) || 0) : Number(row.basic_salary || 0)
+      const allowance = Object.hasOwn(body, 'allowance') ? Math.max(0, Number(body.allowance) || 0) : Number(row.allowance || 0)
+      const absentDed = Object.hasOwn(body, 'absent_deduction') ? Math.max(0, Number(body.absent_deduction) || 0) : Number(row.absent_deduction || 0)
+      const manDed = Object.hasOwn(body, 'manual_deduction') ? Math.max(0, Number(body.manual_deduction) || 0) : Number(row.manual_deduction || 0)
+      const bonus = Object.hasOwn(body, 'bonus') ? Math.max(0, Number(body.bonus) || 0) : Number(row.bonus || 0)
+      const taxable = Math.max(0, basic + allowance + bonus - absentDed - manDed)
+      const taxAmt = Object.hasOwn(body, 'tax_amount') ? Math.max(0, Number(body.tax_amount) || 0) : Math.round((taxable * taxPct) / 100)
+      const net = Math.max(0, Math.round(taxable - taxAmt))
+      const paid = Object.hasOwn(body, 'paid_amount') ? Math.max(0, Number(body.paid_amount) || 0) : Number(row.paid_amount || 0)
+      const status = body.status && ['Pending', 'Partial', 'Paid'].includes(String(body.status)) ? String(body.status) : (paid >= net && net > 0 ? 'Paid' : paid > 0 ? 'Partial' : 'Pending')
+
+      await env.DB.prepare(
+        `UPDATE taskms_payroll_entries SET basic_salary=?, allowance=?, absent_deduction=?, manual_deduction=?, deduction_note=?, bonus=?, bonus_note=?, tax_amount=?, net_payable=?, paid_amount=?, status=?, payment_method=?, paid_at=?, reference_note=?, updated_at=? WHERE id=?`
+      ).bind(
+        basic, allowance, absentDed, manDed,
+        safeText(body.deduction_note ?? row.deduction_note ?? '', 250) || null,
+        bonus,
+        safeText(body.bonus_note ?? row.bonus_note ?? '', 250) || null,
+        taxAmt, net, paid, status,
+        safeText(body.payment_method ?? row.payment_method ?? '', 40) || null,
+        status === 'Paid' ? (row.paid_at || ts) : (status === 'Partial' ? (row.paid_at || ts) : null),
+        safeText(body.reference_note ?? row.reference_note ?? '', 250) || null,
+        ts, id
+      ).run()
+      return json({ success: true, net_payable: net, status }, 200, req)
+    }
+    case 'save_rent_agreement': {
+      adminOnly()
+      const orgId = profile.org_id || 'org-global-era'
+      const propertyName = safeText(body.property_name, 140)
+      if (propertyName.length < 2) throw new Error('Property name is required')
+      const monthlyRent = Math.max(0, Number(body.monthly_rent) || 0)
+      const deposit = Math.max(0, Number(body.deposit_amount) || 0)
+      const tdsPct = Math.min(30, Math.max(0, Number(body.tds_percent ?? 10)))
+      const incPct = Math.min(50, Math.max(0, Number(body.annual_increment_pct) || 0))
+      const dueDay = Math.min(30, Math.max(1, Number(body.due_day) || 5))
+      const status = body.status === 'Inactive' ? 'Inactive' : 'Active'
+      const id = String(body.id || '')
+      if (id) {
+        await env.DB.prepare(
+          'UPDATE taskms_rent_agreements SET property_name=?, landlord_name=?, landlord_phone=?, monthly_rent=?, deposit_amount=?, tds_percent=?, annual_increment_pct=?, due_day=?, status=?, updated_at=? WHERE id=? AND org_id=?'
+        ).bind(propertyName, safeText(body.landlord_name, 120) || null, safeText(body.landlord_phone, 30) || null, monthlyRent, deposit, tdsPct, incPct, dueDay, status, ts, id, orgId).run()
+        return json({ id }, 200, req)
+      }
+      const newId = crypto.randomUUID()
+      await env.DB.prepare(
+        'INSERT INTO taskms_rent_agreements (id, org_id, unit_id, property_name, landlord_name, landlord_phone, monthly_rent, deposit_amount, tds_percent, annual_increment_pct, due_day, status, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)'
+      ).bind(newId, orgId, body.unit_id || null, propertyName, safeText(body.landlord_name, 120) || null, safeText(body.landlord_phone, 30) || null, monthlyRent, deposit, tdsPct, incPct, dueDay, status, ts, ts).run()
+      return json({ id: newId }, 200, req)
+    }
+    case 'generate_rent_month': {
+      adminOnly()
+      const orgId = profile.org_id || 'org-global-era'
+      const BS_MONTHS = ['Shrawan', 'Bhadra', 'Ashwin', 'Kartik', 'Mangsir', 'Poush', 'Magh', 'Falgun', 'Chaitra', 'Baisakh', 'Jestha', 'Ashadh']
+      const fyId = String(body.fiscal_year_id || '')
+      const monthNo = Math.min(12, Math.max(1, Number(body.month_no) || 1))
+      const monthName = BS_MONTHS[monthNo - 1]
+      const fy = await env.DB.prepare('SELECT status FROM taskms_fiscal_years WHERE id=? AND org_id=?').bind(fyId, orgId).first<{ status: string }>()
+      if (!fy) throw new Error('Fiscal year not found')
+      if (fy.status === 'Closed') throw new Error('This fiscal year is closed and locked')
+      const agrs = (await env.DB.prepare("SELECT * FROM taskms_rent_agreements WHERE org_id=? AND status='Active'").bind(orgId).all<{ id: string; monthly_rent: number; tds_percent: number }>()).results || []
+      let created = 0
+      for (const a of agrs) {
+        const exists = await env.DB.prepare('SELECT id FROM taskms_rent_entries WHERE fiscal_year_id=? AND agreement_id=? AND month_no=?').bind(fyId, a.id, monthNo).first()
+        if (exists) continue
+        const rentAmt = Number(a.monthly_rent || 0)
+        const tdsAmt = Math.round((rentAmt * Number(a.tds_percent || 0)) / 100)
+        const total = Math.max(0, rentAmt)
+        await env.DB.prepare(
+          `INSERT INTO taskms_rent_entries (id, org_id, fiscal_year_id, agreement_id, month_no, month_name, rent_amount, tds_amount, electricity_amount, water_amount, internet_amount, other_amount, total_payable, paid_amount, status, created_at, updated_at)
+           VALUES (?,?,?,?,?,?,?,?,0,0,0,0,?,0,'Pending',?,?)`
+        ).bind(crypto.randomUUID(), orgId, fyId, a.id, monthNo, monthName, rentAmt, tdsAmt, total, ts, ts).run()
+        created++
+      }
+      return json({ created, month_name: monthName }, 200, req)
+    }
+    case 'update_rent_entry': {
+      adminOnly()
+      const orgId = profile.org_id || 'org-global-era'
+      const id = String(body.id || '')
+      const row = await env.DB.prepare('SELECT * FROM taskms_rent_entries WHERE id=? AND org_id=?').bind(id, orgId).first<Record<string, unknown>>()
+      if (!row) throw new Error('Rent entry not found')
+      const fy = await env.DB.prepare('SELECT status FROM taskms_fiscal_years WHERE id=?').bind(row.fiscal_year_id).first<{ status: string }>()
+      if (fy?.status === 'Closed') throw new Error('Closed fiscal year cannot be edited')
+      const rentAmt = Object.hasOwn(body, 'rent_amount') ? Math.max(0, Number(body.rent_amount) || 0) : Number(row.rent_amount || 0)
+      const tdsAmt = Object.hasOwn(body, 'tds_amount') ? Math.max(0, Number(body.tds_amount) || 0) : Number(row.tds_amount || 0)
+      const elec = Object.hasOwn(body, 'electricity_amount') ? Math.max(0, Number(body.electricity_amount) || 0) : Number(row.electricity_amount || 0)
+      const water = Object.hasOwn(body, 'water_amount') ? Math.max(0, Number(body.water_amount) || 0) : Number(row.water_amount || 0)
+      const internet = Object.hasOwn(body, 'internet_amount') ? Math.max(0, Number(body.internet_amount) || 0) : Number(row.internet_amount || 0)
+      const other = Object.hasOwn(body, 'other_amount') ? Math.max(0, Number(body.other_amount) || 0) : Number(row.other_amount || 0)
+      const total = Math.round(rentAmt + elec + water + internet + other)
+      const paid = Object.hasOwn(body, 'paid_amount') ? Math.max(0, Number(body.paid_amount) || 0) : Number(row.paid_amount || 0)
+      const status = body.status && ['Pending', 'Partial', 'Paid'].includes(String(body.status)) ? String(body.status) : (paid >= total && total > 0 ? 'Paid' : paid > 0 ? 'Partial' : 'Pending')
+
+      await env.DB.prepare(
+        `UPDATE taskms_rent_entries SET rent_amount=?, tds_amount=?, electricity_amount=?, water_amount=?, internet_amount=?, other_amount=?, other_note=?, total_payable=?, paid_amount=?, status=?, payment_method=?, paid_at=?, reference_note=?, updated_at=? WHERE id=?`
+      ).bind(
+        rentAmt, tdsAmt, elec, water, internet, other,
+        safeText(body.other_note ?? row.other_note ?? '', 200) || null,
+        total, paid, status,
+        safeText(body.payment_method ?? row.payment_method ?? '', 40) || null,
+        status === 'Paid' || status === 'Partial' ? (row.paid_at || ts) : null,
+        safeText(body.reference_note ?? row.reference_note ?? '', 250) || null,
+        ts, id
+      ).run()
+      return json({ success: true, total_payable: total, status }, 200, req)
+    }
     default:
       return err(`Unknown action: ${action}`, 400, req)
   }

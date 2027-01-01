@@ -26,6 +26,7 @@ const ProjectDetails = lazy(() => import('./pages/ProjectDetails'))
 const Followups = lazy(() => import('./pages/Followups'))
 const Notices = lazy(() => import('./pages/Notices'))
 const Reports = lazy(() => import('./pages/Reports'))
+const Payroll = lazy(() => import('./pages/Payroll'))
 const WorkUpdates = lazy(() => import('./pages/WorkUpdates'))
 const TeamOverview = lazy(() => import('./pages/TeamOverview'))
 const ActivityLog = lazy(() => import('./pages/Other').then((m) => ({ default: m.ActivityLog })))
@@ -65,6 +66,7 @@ function RoutesImpl() {
       <Route path="/followups" element={<Protected><Followups /></Protected>} />
       <Route path="/notices" element={<Protected><Notices /></Protected>} />
       <Route path="/reports" element={<Protected roles={['admin', 'manager']}><Reports /></Protected>} />
+      <Route path="/payroll" element={<Protected><Payroll /></Protected>} />
       <Route path="/activity" element={<Protected roles={['admin']}><ActivityLog /></Protected>} />
       <Route path="/settings" element={<Protected><Settings /></Protected>} />
       <Route path="*" element={<Navigate to="/dashboard" replace />} />

@@ -1,6 +1,6 @@
 import {useEffect,useState,type ReactNode} from 'react'
 import {NavLink,useLocation,useNavigate} from 'react-router-dom'
-import {LayoutDashboard,ListTodo,Users,FolderKanban,Megaphone,BarChart3,History,Settings,Bell,Menu,X,Plus,LogOut,UserRound,PanelLeftClose,Building2,CalendarDays,Repeat2,Timer,Fingerprint,ShieldCheck,Palette,Check,MessageSquare,Search,ChevronDown,ChevronRight,Globe} from 'lucide-react'
+import {LayoutDashboard,ListTodo,Users,FolderKanban,Megaphone,BarChart3,History,Settings,Bell,Menu,X,Plus,LogOut,UserRound,PanelLeftClose,Building2,CalendarDays,Repeat2,Timer,Fingerprint,ShieldCheck,Palette,Check,MessageSquare,Search,ChevronDown,ChevronRight,Globe,Wallet} from 'lucide-react'
 import {todayBsLabel} from '../lib/nepaliDate'
 import {THEMES,useTheme} from '../lib/theme'
 import {useI18n,type I18nKey} from '../lib/i18n'
@@ -30,6 +30,8 @@ const planMenu:NavItem[]=[
  {url:'/calendar',labelKey:'nav.calendar',icon:CalendarDays,roles:['admin','manager','staff'],match:['/calendar','/planning','/holidays']},
  {url:'/notices',labelKey:'nav.notices',icon:Megaphone,roles:['admin','manager','staff']},
  {url:'/reports',labelKey:'nav.reports',icon:BarChart3,roles:['admin','manager']},
+ {url:'/payroll',labelKey:'nav.payroll',icon:Wallet,roles:['admin']},
+ {url:'/payroll',labelKey:'nav.payslips',icon:Wallet,roles:['manager','staff']},
 ]
 
 const adminMenu:NavItem[]=[
