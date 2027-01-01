@@ -401,7 +401,17 @@ export default function Documents() {
                         onKeyDown={(e) => { if (e.key === 'Enter') setPreviewFile(fi); else if (e.key === ' ') { e.preventDefault(); setSelectedFileId(fi.id) } }}
                         onDoubleClick={() => setPreviewFile(fi)}
                       >
-                        {renderThumb(fi)}
+                        <div style={{ position: 'relative' }}>
+                          {renderThumb(fi)}
+                          {(isManager || fi.uploaded_by === profile?.id) && (
+                            <div className="drive-card-actions" onClick={(e) => e.stopPropagation()}>
+                              <button type="button" className="drive-card-act-btn" title="Full Preview" aria-label={`Preview ${fi.name}`} onClick={() => setPreviewFile(fi)}><Eye size={13} /></button>
+                              {!fi.archived_at && <button type="button" className="drive-card-act-btn" title="Rename" aria-label={`Rename ${fi.name}`} onClick={() => { setRenameFile(fi); setRenameText(fi.name) }}><Edit3 size={13} /></button>}
+                              {!fi.archived_at && <button type="button" className="drive-card-act-btn" title="Move" aria-label={`Move ${fi.name}`} onClick={() => { setMoveFile(fi); setMoveTarget(fi.folder_id || '') }}><MoveRight size={13} /></button>}
+                              <button type="button" className={`drive-card-act-btn ${fi.archived_at ? '' : 'danger'}`} title={fi.archived_at ? 'Restore' : 'Move to Trash'} aria-label={`${fi.archived_at ? 'Restore' : 'Delete'} ${fi.name}`} onClick={() => void archiveFile(fi)}>{fi.archived_at ? <RotateCcw size={13} /> : <Trash2 size={13} />}</button>
+                            </div>
+                          )}
+                        </div>
                         <div className="drive-item-cap">
                           <span className="drive-item-name" title={fi.name}>{fi.name}</span>
                           <span className="drive-item-sub">{fmtSize(fi.size_bytes)} · {fileKind(fi.mime_type, fi.name).toUpperCase()}</span>
@@ -573,7 +583,41 @@ export default function Documents() {
       </Surface>
 
       {/* Full Screen Preview Modal */}
-      <Surface open={Boolean(previewFile)} onOpenChange={(v) => !v && setPreviewFile(null)} size="wide" title={previewFile?.name || 'Preview'} footer={previewFile ? <><Btn variant="secondary" onClick={() => setPreviewFile(null)}>Close</Btn><a className="btn btn-primary" href={previewFile.file_url} target="_blank" rel="noopener noreferrer"><Download size={15} /> Download</a></> : undefined}>
+      <Surface
+        open={Boolean(previewFile)}
+        onOpenChange={(v) => !v && setPreviewFile(null)}
+        size="wide"
+        title={previewFile?.name || 'Preview'}
+        description={previewFile ? `${fileKind(previewFile.mime_type, previewFile.name).toUpperCase()} · ${fmtSize(previewFile.size_bytes)} · ${dateLabel(previewFile.created_at)}` : undefined}
+        footer={previewFile ? (
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', flexWrap: 'wrap', gap: 8 }}>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <Btn variant="secondary" onClick={() => void toggleStarFile(previewFile)}><Star size={14} fill={previewFile.is_starred ? '#f59e0b' : 'none'} style={{ color: previewFile.is_starred ? '#f59e0b' : undefined }} /> {previewFile.is_starred ? 'Starred' : 'Star'}</Btn>
+              {(isManager || previewFile.uploaded_by === profile?.id) && !previewFile.archived_at && (
+                <>
+                  <Btn variant="secondary" onClick={() => { setRenameFile(previewFile); setRenameText(previewFile.name) }}><Edit3 size={14} /> Rename</Btn>
+                  <Btn variant="secondary" onClick={() => { setMoveFile(previewFile); setMoveTarget(previewFile.folder_id || '') }}><MoveRight size={14} /> Move</Btn>
+                </>
+              )}
+              {(isManager || previewFile.uploaded_by === profile?.id) && (
+                <Btn variant="secondary" onClick={() => { const f = previewFile; setPreviewFile(null); void archiveFile(f) }}>
+                  {previewFile.archived_at ? <RotateCcw size={14} /> : <Trash2 size={14} />}
+                  {previewFile.archived_at ? 'Restore' : 'Trash'}
+                </Btn>
+              )}
+              {(isManager || previewFile.uploaded_by === profile?.id) && previewFile.archived_at && (
+                <Btn variant="secondary" style={{ color: 'var(--ds-danger-fg)' }} onClick={() => { const f = previewFile; setPreviewFile(null); void deleteForever('file', f.id, f.name) }}>
+                  <Trash2 size={14} /> Delete Forever
+                </Btn>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: 6 }}>
+              <Btn variant="secondary" onClick={() => setPreviewFile(null)}>Close</Btn>
+              <a className="btn btn-primary" href={previewFile.file_url} target="_blank" rel="noopener noreferrer"><Download size={15} /> Download</a>
+            </div>
+          </div>
+        ) : undefined}
+      >
         {previewFile && (fileKind(previewFile.mime_type, previewFile.name) === 'image' ? (
           <img src={previewFile.file_url} alt={previewFile.name} style={{ maxWidth: '100%', maxHeight: '72vh', borderRadius: 12, display: 'block', margin: '0 auto' }} />
         ) : fileKind(previewFile.mime_type, previewFile.name) === 'pdf' ? (

@@ -1605,6 +1605,39 @@ body {
   place-items: center;
 }
 .drive-thumb-sq img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.drive-card-actions {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  display: flex;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity .15s ease;
+  z-index: 3;
+}
+.drive-item:hover .drive-card-actions,
+.drive-item.selected .drive-card-actions,
+.drive-item:focus-within .drive-card-actions {
+  opacity: 1;
+}
+.drive-card-act-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid rgba(255,255,255,.55);
+  background: rgba(15,23,42,.72);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+  padding: 0;
+}
+.drive-card-act-btn:hover { background: var(--blue); }
+.drive-card-act-btn.danger:hover { background: #e11d48; }
+@media (hover: none) {
+  .drive-card-actions { opacity: 1; }
+}
 
 /* 10-Gate UI Accessibility & Reduced Motion Polish */
 :is(button, a, input, select, textarea, [tabindex]):focus-visible {
