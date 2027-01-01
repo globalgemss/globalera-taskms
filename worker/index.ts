@@ -1642,6 +1642,38 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       ).bind(lat, lng, radius, ips || null, mode, orgId).run()
       return json({ success: true, attendance_mode: mode, office_radius_m: radius, office_ip_allowlist: ips }, 200, req)
     }
+    case 'list_biometric_devices': {
+      adminOnly()
+      const orgId = profile.org_id || 'org-global-era'
+      const res = await env.DB.prepare(
+        'SELECT id, org_id, unit_id, name, serial_no, is_active, last_seen_at, last_punch_count, created_at FROM taskms_biometric_devices WHERE org_id=? ORDER BY created_at DESC'
+      ).bind(orgId).all()
+      return json({ devices: res.results || [] }, 200, req)
+    }
+    case 'create_biometric_device': {
+      adminOnly()
+      const orgId = profile.org_id || 'org-global-era'
+      const unitId = await mustUnit(body.unit_id)
+      const name = safeText(body.name, 120)
+      const serialNo = safeText(body.serial_no, 80).toUpperCase().replace(/[^A-Z0-9_-]/g, '')
+      if (!name || name.length < 2) throw new Error('Device name is required')
+      if (!serialNo || serialNo.length < 3) throw new Error('Valid device Serial Number (SN) is required')
+      const rawToken = randomToken(24)
+      const tokenHash = await sha256Hex(rawToken)
+      const id = crypto.randomUUID()
+      await env.DB.prepare(
+        'INSERT INTO taskms_biometric_devices (id, org_id, unit_id, name, serial_no, api_token_hash, is_active, last_punch_count, created_at) VALUES (?,?,?,?,?,?,1,0,?)'
+      ).bind(id, orgId, unitId, name, serialNo, tokenHash, ts).run()
+      return json({ device: { id, name, serial_no: serialNo, unit_id: unitId, is_active: 1 }, api_token: rawToken }, 200, req)
+    }
+    case 'toggle_biometric_device': {
+      adminOnly()
+      const orgId = profile.org_id || 'org-global-era'
+      const id = String(body.device_id || '')
+      await env.DB.prepare('UPDATE taskms_biometric_devices SET is_active=? WHERE id=? AND org_id=?')
+        .bind(body.is_active ? 1 : 0, id, orgId).run()
+      return json({ success: true }, 200, req)
+    }
     case 'clock_in': {
       const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kathmandu' })
       const existing = await env.DB.prepare('SELECT id, check_in_at FROM taskms_attendance WHERE user_id=? AND work_date=?').bind(myId, today).first<{ id: string; check_in_at: string }>()
@@ -2094,6 +2126,115 @@ async function handleClientError(req: Request, env: Env): Promise<Response> {
   return json({ ok: true }, 200, req)
 }
 
+async function applyBiometricPunch(
+  env: Env,
+  device: { id: string; org_id: string; unit_id: string; name: string },
+  enrollId: string,
+  punchIso: string,
+  clientIp: string,
+): Promise<boolean> {
+  const cleanPin = String(enrollId || '').trim()
+  if (!cleanPin) return false
+  const parsed = new Date(punchIso)
+  const punchMs = Number.isFinite(parsed.getTime()) ? parsed.getTime() : Date.now()
+  const tsIso = new Date(punchMs).toISOString()
+  const workDate = new Date(punchMs).toLocaleDateString('sv-SE', { timeZone: 'Asia/Kathmandu' })
+
+  const numPin = cleanPin.replace(/^0+/, '') || '0'
+  const emp = await env.DB.prepare(
+    "SELECT id, unit_id FROM taskms_profiles WHERE org_id=? AND status='Active' AND (biometric_enroll_id=? OR user_code=? OR user_code=?) LIMIT 1"
+  ).bind(device.org_id, cleanPin, cleanPin.toUpperCase(), `EMP-${numPin.padStart(4, '0')}`).first<{ id: string; unit_id: string | null }>()
+  if (!emp) return false
+
+  const existing = await env.DB.prepare(
+    'SELECT id, check_in_at FROM taskms_attendance WHERE user_id=? AND work_date=?'
+  ).bind(emp.id, workDate).first<{ id: string; check_in_at: string }>()
+
+  if (!existing) {
+    await env.DB.prepare(
+      "INSERT INTO taskms_attendance (id, org_id, unit_id, user_id, work_date, check_in_at, status, notes, created_at, check_in_ip) VALUES (?,?,?,?,?,?,'Present',?,?,?)"
+    ).bind(crypto.randomUUID(), device.org_id, device.unit_id || emp.unit_id, emp.id, workDate, tsIso, `Biometric: ${device.name}`, new Date().toISOString(), clientIp || null).run()
+    return true
+  }
+  const inMs = new Date(existing.check_in_at).getTime()
+  // 2-minute duplicate tap protection so accidental double-punch doesn't immediately clock out
+  if (punchMs - inMs < 120_000) return false
+  const workedMins = Math.max(0, Math.round((punchMs - inMs) / 60000))
+  await env.DB.prepare('UPDATE taskms_attendance SET check_out_at=?, worked_minutes=? WHERE id=?')
+    .bind(tsIso, workedMins, existing.id).run()
+  return true
+}
+
+async function handleBiometric(req: Request, env: Env, url: URL): Promise<Response> {
+  const clientIp = (req.headers.get('CF-Connecting-IP') || '').trim()
+  const nowIso = new Date().toISOString()
+
+  // 1. ZKTeco / eSSL ADMS Protocol (/api/biometric/iclock or /iclock/cdata or /iclock/getrequest)
+  if (url.pathname.includes('/iclock')) {
+    const sn = (url.searchParams.get('SN') || '').trim().toUpperCase()
+    if (!sn) return new Response('ERROR: Missing SN\n', { status: 400, headers: { 'Content-Type': 'text/plain' } })
+    const dev = await env.DB.prepare(
+      'SELECT id, org_id, unit_id, name, is_active FROM taskms_biometric_devices WHERE serial_no=?'
+    ).bind(sn).first<{ id: string; org_id: string; unit_id: string; name: string; is_active: number }>()
+    if (!dev || !dev.is_active) {
+      return new Response('ERROR: Unauthorized device\n', { status: 403, headers: { 'Content-Type': 'text/plain' } })
+    }
+    if (req.method === 'GET') {
+      await env.DB.prepare('UPDATE taskms_biometric_devices SET last_seen_at=? WHERE id=?').bind(nowIso, dev.id).run()
+      return new Response(`OK\n`, { status: 200, headers: { 'Content-Type': 'text/plain' } })
+    }
+    if (req.method === 'POST') {
+      const table = (url.searchParams.get('table') || 'ATTLOG').toUpperCase()
+      if (table !== 'ATTLOG') return new Response('OK\n', { status: 200, headers: { 'Content-Type': 'text/plain' } })
+      const text = await req.text()
+      const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+      let applied = 0
+      for (const line of lines.slice(0, 200)) {
+        const parts = line.split('\t')
+        if (parts.length < 2) continue
+        const enrollId = parts[0].trim()
+        // Convert local Nepal wall time "YYYY-MM-DD HH:MM:SS" -> ISO +05:45
+        const rawTs = parts[1].trim().replace(' ', 'T')
+        const isoTs = rawTs.includes('Z') || rawTs.includes('+') ? rawTs : `${rawTs}+05:45`
+        if (await applyBiometricPunch(env, dev, enrollId, isoTs, clientIp)) applied++
+      }
+      await env.DB.prepare(
+        'UPDATE taskms_biometric_devices SET last_seen_at=?, last_punch_count=last_punch_count+? WHERE id=?'
+      ).bind(nowIso, applied, dev.id).run()
+      return new Response(`OK: ${applied}\n`, { status: 200, headers: { 'Content-Type': 'text/plain' } })
+    }
+  }
+
+  // 2. JSON Webhook (/api/biometric/push) authenticated by Device API Token
+  if (url.pathname === '/api/biometric/push' && req.method === 'POST') {
+    const authHdr = req.headers.get('Authorization') || ''
+    const rawTok = (req.headers.get('x-device-token') || (authHdr.startsWith('Bearer ') ? authHdr.slice(7) : '')).trim()
+    if (!rawTok) return json({ error: 'Missing device token' }, 401, req)
+    const tokHash = await sha256Hex(rawTok)
+    const dev = await env.DB.prepare(
+      'SELECT id, org_id, unit_id, name, is_active FROM taskms_biometric_devices WHERE api_token_hash=?'
+    ).bind(tokHash).first<{ id: string; org_id: string; unit_id: string; name: string; is_active: number }>()
+    if (!dev || !dev.is_active) return json({ error: 'Unauthorized or disabled device token' }, 403, req)
+    const body = await req.json<any>().catch(() => ({}))
+    const list: { enroll_id?: string; timestamp?: string }[] = Array.isArray(body.punches)
+      ? body.punches
+      : body.enroll_id
+      ? [{ enroll_id: body.enroll_id, timestamp: body.timestamp }]
+      : []
+    let applied = 0
+    for (const p of list.slice(0, 200)) {
+      if (!p.enroll_id) continue
+      if (await applyBiometricPunch(env, dev, String(p.enroll_id), String(p.timestamp || nowIso), clientIp)) applied++
+    }
+    await env.DB.prepare(
+      'UPDATE taskms_biometric_devices SET last_seen_at=?, last_punch_count=last_punch_count+? WHERE id=?'
+    ).bind(nowIso, applied, dev.id).run()
+    return json({ ok: true, received: list.length, applied }, 200, req)
+  }
+
+  return json({ error: 'Unknown biometric endpoint' }, 404, req)
+}
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     if (req.method === 'OPTIONS') return new Response('ok', { headers: buildSecurityHeaders(req) })
@@ -2103,6 +2244,7 @@ export default {
         return err('Cross-origin request blocked', 403, req)
       }
       if (url.pathname === '/api/health') return json({ ok: true, backend: 'cloudflare-d1-r2', hardened: true }, 200, req)
+      if (url.pathname.startsWith('/api/biometric/') || url.pathname.startsWith('/iclock/')) return await handleBiometric(req, env, url)
       if (url.pathname === '/api/client-error') return await handleClientError(req, env)
       if (url.pathname.startsWith('/api/auth/')) return await handleAuth(req, env, url.pathname.slice('/api/auth/'.length))
       if (url.pathname === '/api/staff-auth') return await handleStaffAuth(req, env)

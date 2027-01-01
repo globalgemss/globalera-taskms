@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { QRCodeSVG } from 'qrcode.react'
-import { CalendarOff, CheckCircle2, Clock3, Fingerprint, Grid2x2, LogIn, LogOut, Table2, XCircle, CalendarDays, Users, MapPin, Wifi, ShieldCheck, Printer, Copy } from 'lucide-react'
+import { CalendarOff, CheckCircle2, Clock3, Fingerprint, Grid2x2, LogIn, LogOut, Table2, XCircle, CalendarDays, Users, MapPin, Wifi, ShieldCheck, Printer, Copy, Plus, Cpu } from 'lucide-react'
 import { toast } from 'sonner'
 import { useAuth } from '../lib/auth'
 import { useUnit } from '../lib/units'
@@ -50,6 +50,9 @@ export default function Attendance() {
   const [sectionTab, setSectionTab] = useState<'attendance' | 'leaves' | 'security'>('attendance')
   const [attView, setAttViewState] = useState<ViewMode>(() => readAttView())
   const [secForm, setSecForm] = useState<AttSecurity>({ office_lat: null, office_lng: null, office_radius_m: 120, office_ip_allowlist: '', attendance_mode: 'open' })
+  const [devName, setDevName] = useState('')
+  const [devSn, setDevSn] = useState('')
+  const [devToken, setDevToken] = useState('')
   const [leaveType, setLeaveType] = useState('Casual')
   const [startDate, setStartDate] = useState(today)
   const [endDate, setEndDate] = useState(today)
@@ -83,6 +86,12 @@ export default function Attendance() {
     queryKey: ['attendance_security'],
     queryFn: () => api<{ security: AttSecurity; current_ip: string }>('get_attendance_security'),
     enabled: Boolean(profile),
+  })
+
+  const { data: bioData } = useQuery({
+    queryKey: ['biometric_devices'],
+    queryFn: () => api<{ devices: { id: string; name: string; serial_no: string; is_active: number; last_seen_at: string | null; last_punch_count: number }[] }>('list_biometric_devices'),
+    enabled: profile?.role === 'admin',
   })
 
   useEffect(() => {
@@ -155,6 +164,28 @@ export default function Attendance() {
       await api('save_attendance_security', secForm)
       toast.success('Attendance security settings saved')
       await qc.invalidateQueries({ queryKey: ['attendance_security'] })
+    } catch (ex) { toast.error((ex as Error).message) } finally { setBusy(false) }
+  }
+
+  async function addDevice(e: React.FormEvent) {
+    e.preventDefault()
+    if (!activeUnitId) { toast.error('Select a workspace first'); return }
+    setBusy(true)
+    try {
+      const r = await api<{ api_token: string }>('create_biometric_device', { name: devName, serial_no: devSn, unit_id: activeUnitId })
+      setDevToken(r.api_token)
+      setDevName('')
+      setDevSn('')
+      toast.success('Biometric device registered! Copy the API token shown below.')
+      await qc.invalidateQueries({ queryKey: ['biometric_devices'] })
+    } catch (ex) { toast.error((ex as Error).message) } finally { setBusy(false) }
+  }
+
+  async function toggleDevice(id: string, is_active: boolean) {
+    setBusy(true)
+    try {
+      await api('toggle_biometric_device', { device_id: id, is_active })
+      await qc.invalidateQueries({ queryKey: ['biometric_devices'] })
     } catch (ex) { toast.error((ex as Error).message) } finally { setBusy(false) }
   }
 
@@ -398,6 +429,7 @@ export default function Attendance() {
       )}
 
       {sectionTab === 'security' && profile?.role === 'admin' && (
+        <div className="form-stack">
         <div className="dashboard-columns">
           <Card className="list-panel">
             <div className="section-title" style={{ marginBottom: 14 }}>
@@ -473,6 +505,64 @@ export default function Attendance() {
               <Btn variant="secondary" onClick={() => window.print()}><Printer size={15} /> Print QR</Btn>
             </div>
           </Card>
+        </div>
+
+        {/* Biometric Device Setup (ZKTeco/eSSL ADMS iclock + JSON Webhook) */}
+        <Card className="list-panel">
+          <div className="section-title" style={{ marginBottom: 14 }}>
+            <div>
+              <h3><Cpu size={18} style={{ verticalAlign: 'middle', marginRight: 6 }} />Biometric Device Sync (ADMS / Webhook)</h3>
+              <p>Connect ZKTeco, eSSL, or Hikvision devices directly to Cloudflare TaskMS for real-time Check-In & Check-Out</p>
+            </div>
+            <Badge value="Completed">{(bioData?.devices || []).filter((d) => d.is_active).length} active</Badge>
+          </div>
+          <div className="qv-grid" style={{ marginBottom: 14 }}>
+            <div className="qv-cell">
+              <small>ZKTeco / eSSL ADMS URL</small>
+              <b className="mono" style={{ fontSize: 12 }}>{window.location.origin}/api/biometric/iclock</b>
+            </div>
+            <div className="qv-cell">
+              <small>JSON Webhook URL (Hikvision / Bridge)</small>
+              <b className="mono" style={{ fontSize: 12 }}>{window.location.origin}/api/biometric/push</b>
+            </div>
+          </div>
+          <form className="form-grid" onSubmit={addDevice} style={{ marginBottom: 14, alignItems: 'end' }}>
+            <Field label="Device Name"><TextInput required placeholder="e.g. Jorpati Reception ZKTeco" value={devName} onChange={(e) => setDevName(e.target.value)} /></Field>
+            <Field label="Serial Number (SN)"><TextInput required placeholder="e.g. CKPG123456789" value={devSn} onChange={(e) => setDevSn(e.target.value)} /></Field>
+            <Btn type="submit" loading={busy}><Plus size={15} /> Register Device</Btn>
+          </form>
+          {devToken && (
+            <div className="qv-focus-banner" style={{ marginBottom: 14 }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <small>One-Time Device API Token (save now — shown once!)</small>
+                <strong className="mono" style={{ wordBreak: 'break-all' }}>{devToken}</strong>
+              </div>
+              <Btn variant="secondary" type="button" onClick={() => { navigator.clipboard.writeText(devToken); toast.success('Device token copied') }}><Copy size={14} /> Copy</Btn>
+            </div>
+          )}
+          {(bioData?.devices || []).length ? (
+            <div className="responsive-table">
+              <table>
+                <thead><tr><th className="th-sn">SN</th><th>Device Name</th><th>Serial No</th><th>Punches</th><th>Last Sync</th><th>Status</th><th style={{ textAlign: 'right' }}>Action</th></tr></thead>
+                <tbody>
+                  {(bioData?.devices || []).map((d, idx) => (
+                    <tr key={d.id}>
+                      <td className="td-sn">{idx + 1}</td>
+                      <td><strong>{d.name}</strong></td>
+                      <td className="mono">{d.serial_no}</td>
+                      <td style={{ fontVariantNumeric: 'tabular-nums' }}>{d.last_punch_count || 0}</td>
+                      <td>{d.last_seen_at ? when(d.last_seen_at) : 'Waiting for first punch'}</td>
+                      <td><Badge value={d.is_active ? 'Completed' : 'Slate'}>{d.is_active ? 'Active' : 'Disabled'}</Badge></td>
+                      <td style={{ textAlign: 'right' }}><Btn variant="secondary" disabled={busy} style={{ minHeight: 30, padding: '0 10px', fontSize: 12 }} onClick={() => void toggleDevice(d.id, !d.is_active)}>{d.is_active ? 'Disable' : 'Enable'}</Btn></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="muted" style={{ fontSize: 13 }}>No biometric devices registered yet. Add your device Serial Number above to start real-time sync. Employee Enroll ID maps automatically to <code>user_code</code> (e.g. Enroll ID <code>2</code> → <code>EMP-0002</code>).</p>
+          )}
+        </Card>
         </div>
       )}
     </div>
