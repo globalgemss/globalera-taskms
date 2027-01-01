@@ -1,14 +1,14 @@
 import {useMemo,useState,useEffect} from 'react'
 import {useNavigate,useParams,useSearchParams} from 'react-router-dom'
 import {useQuery,useQueryClient} from '@tanstack/react-query'
-import {CalendarClock,CheckCircle2,ChevronRight,Clock3,Filter,MessageSquare,Plus,Send,UserRound,RotateCcw,ArrowLeft,UserPlus,AlertTriangle,ListTodo,Flag,Milestone,Timer,LayoutGrid,Table2,Grid2x2,Eye,FolderKanban,FileText,ArrowUpDown,X} from 'lucide-react'
+import {CalendarClock,CheckCircle2,ChevronRight,Clock3,Filter,MessageSquare,Plus,Send,UserRound,RotateCcw,ArrowLeft,UserPlus,AlertTriangle,ListTodo,Flag,Milestone,Timer,LayoutGrid,Table2,Grid2x2,Eye,FolderKanban,FileText,ArrowUpDown,X,Play,Pause} from 'lucide-react'
 import {toast} from 'sonner'
 import {api,supabase,uploadEvidenceFile} from '../lib/supabase'
 import {TimerPanel} from '../components/TimerPanel'
 import {TaskActivity} from '../components/TaskActivity'
 import {SmartKanbanBoard} from '../components/SmartKanbanBoard'
 import {TaskClockStrip} from '../components/TaskClockStrip'
-import {useTimers,compactTime,liveSeconds,timerKeys} from '../lib/timers'
+import {useTimers,compactTime,liveSeconds,duration,timerKeys} from '../lib/timers'
 import {useAuth} from '../lib/auth'
 import {useUnit} from '../lib/units'
 import {useI18n} from '../lib/i18n'
@@ -43,10 +43,50 @@ export default function Tasks(){
  const [view,setViewState]=useState<ViewMode>(()=>readView())
  const [sortKey,setSortKey]=useState<SortKey>('default'),[sortDir,setSortDir]=useState<'asc'|'desc'>('asc')
  const [preview,setPreview]=useState<{task:Task;focus:PreviewFocus}|null>(null)
- const [createOpen,setCreateOpen]=useState(false),[moving,setMoving]=useState(false),{data:timers=[]}=useTimers(),queryClient=useQueryClient()
+ const [createOpen,setCreateOpen]=useState(false),[moving,setMoving]=useState(false),[timerBusyId,setTimerBusyId]=useState<string|null>(null),{data:timers=[]}=useTimers(),queryClient=useQueryClient()
+ const hasRunningTimer=timers.some(z=>z.state==='running')
+ const [now,setNow]=useState(()=>Date.now())
+ useEffect(()=>{if(!hasRunningTimer)return;setNow(Date.now());const id=window.setInterval(()=>setNow(Date.now()),1000);return()=>window.clearInterval(id)},[hasRunningTimer])
  const setView=(v:ViewMode)=>{setViewState(v);try{localStorage.setItem(VIEW_KEY,v)}catch{/*ignore*/}}
  const toggleSort=(k:SortKey)=>{if(sortKey===k)setSortDir(d=>d==='asc'?'desc':'asc');else{setSortKey(k);setSortDir('asc')}}
  useEffect(()=>{if(params.get('new')==='1'){setCreateOpen(true);setParams({}, {replace:true})}},[params,setParams])
+ function getTaskTimerInfo(t:Task){
+  const taskTimers=timers.filter(z=>z.task_id===t.id)
+  const myTimer=taskTimers.find(z=>z.user_id===profile?.id)
+  const isStaff=profile?.role==='staff'
+  const controlTimer=myTimer||(!isStaff?(taskTimers.find(z=>z.state==='running')||taskTimers.find(z=>z.state==='paused')||taskTimers[0]):undefined)
+  const fallbackUserId=t.task_assignees?.some(a=>a.user_id===profile?.id)?profile?.id:(!isStaff?t.task_assignees?.[0]?.user_id:undefined)
+  const targetUserId=controlTimer?.user_id||fallbackUserId
+  const state=controlTimer?.state||'ready'
+  const secs=taskTimers.reduce((a,z)=>a+liveSeconds(z,now),0)
+  const canToggle=Boolean(targetUserId&&!['Completed','Cancelled','Review'].includes(t.status)&&(!isStaff||targetUserId===profile?.id))
+  return {state,secs,targetUserId,canToggle}
+ }
+ async function toggleTaskTimer(e:React.MouseEvent,t:Task){
+  e.stopPropagation()
+  if(timerBusyId)return
+  const info=getTaskTimerInfo(t)
+  if(!info.canToggle||!info.targetUserId)return
+  const timer_action=info.state==='running'?'pause':info.state==='paused'?'resume':'start'
+  try{
+   setTimerBusyId(t.id)
+   await api('timer_transition',{task_id:t.id,user_id:info.targetUserId,timer_action,reason:timer_action==='pause'?'Paused from task view':'',request_id:crypto.randomUUID()})
+   toast.success(timer_action==='pause'?'Timer paused':timer_action==='resume'?'Timer resumed':'Timer started')
+   await Promise.all([queryClient.invalidateQueries({queryKey:keys.tasks}),queryClient.invalidateQueries({queryKey:timerKeys.all}),queryClient.invalidateQueries({queryKey:['task_elapsed_clocks']})])
+  }catch(err){toast.error((err as Error).message)}finally{setTimerBusyId(null)}
+ }
+ function renderInlineTimer(t:Task){
+  const info=getTaskTimerInfo(t)
+  if(!info.canToggle&&info.secs<=0)return <span className="muted" style={{fontSize:12}}>—</span>
+  const running=info.state==='running'
+  const paused=info.state==='paused'
+  const busy=timerBusyId===t.id
+  return <span className={`inline-timer-pill ${running?'is-running':paused?'is-paused':''} ${!info.canToggle?'is-readonly':''}`} onClick={e=>e.stopPropagation()} title={running?'Timer running · click to pause':paused?'Timer paused · click to resume':info.canToggle?'Click to start timer':'Logged time'}>
+   <i className="inline-timer-dot"/>
+   <span>{duration(info.secs)}</span>
+   {info.canToggle&&<button type="button" className="inline-timer-btn" disabled={busy} aria-label={running?`Pause ${t.title}`:paused?`Resume ${t.title}`:`Start ${t.title}`} onClick={e=>void toggleTaskTimer(e,t)}>{running?<Pause size={10} fill="currentColor"/>:<Play size={10} fill="currentColor" style={{marginLeft:1}}/>}</button>}
+  </span>
+ }
  async function dropTask(t:Task,col:string){
   if(moving||col===t.status)return
   const isStaff=profile?.role==='staff'
@@ -159,6 +199,7 @@ export default function Tasks(){
        <th><button type="button" className="th-sort" onClick={()=>toggleSort('status')}>Status <ArrowUpDown size={12}/></button></th>
        <th>Assignee</th>
        <th><button type="button" className="th-sort" onClick={()=>toggleSort('progress')}>Progress <ArrowUpDown size={12}/></button></th>
+       <th>Timer</th>
        <th><button type="button" className="th-sort" onClick={()=>toggleSort('due_date')}>Due Date <ArrowUpDown size={12}/></button></th>
        <th style={{textAlign:'right'}}>Actions</th>
       </tr>
@@ -175,6 +216,7 @@ export default function Tasks(){
         <td><Badge value={overdue?'Overdue':t.status}/></td>
         <td>{firstAssignee?<span className="assignee-chip" title={taskAssigneeText(t)}><b className="assignee-chip-dot">{taskInitial(firstAssignee)}</b><span>{firstAssignee}{extra>0?` +${extra}`:''}</span></span>:<span className="muted" style={{fontSize:12}}>—</span>}</td>
         <td><div className="progress-inline"><span><i style={{width:`${t.progress}%`}}/></span><small>{t.progress}%</small></div></td>
+        <td>{renderInlineTimer(t)}</td>
         <td className={overdue?'due-overdue':''}>{dateLabel(t.due_date)}</td>
         <td onClick={e=>e.stopPropagation()}>
          <div className="tbl-actions">
@@ -210,7 +252,8 @@ export default function Tasks(){
       </div>
       <div className="task-card-pro-foot">
        <Badge value={overdue?'Overdue':t.status}/>
-       <div className="progress-inline" style={{minWidth:90}}><span><i style={{width:`${t.progress}%`}}/></span><small>{t.progress}%</small></div>
+       {renderInlineTimer(t)}
+       <div className="progress-inline" style={{minWidth:72}}><span><i style={{width:`${t.progress}%`}}/></span><small>{t.progress}%</small></div>
       </div>
      </div>
     })}
