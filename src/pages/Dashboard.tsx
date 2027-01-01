@@ -27,6 +27,7 @@ export default function Dashboard(){
   if(tasksQuery.isLoading)return <DashboardSkeleton/>
   if(tasksQuery.isError)return <div className="error-box"><strong>{t('dash.loadErr')}</strong><p style={{margin:'6px 0 12px',fontSize:13}}>{(tasksQuery.error as Error)?.message||''}</p><button className="btn btn-secondary" onClick={()=>void tasksQuery.refetch()}>{t('dash.retry')}</button></div>
   const tasks=tasksQuery.data||[],today=todayNP()
+  if(profile?.role==='staff')return <StaffHome tasks={tasks}/>
   const stats=[
     [t('stat.total'),tasks.length,t('stat.totalNote')],
     [t('stat.inProgress'),tasks.filter(x=>x.status==='In Progress').length,t('stat.inProgressNote')],
@@ -46,7 +47,6 @@ export default function Dashboard(){
   const pct=tasks.length?Math.round(tasks.filter(x=>x.status==='Completed').length/tasks.length*100):0
 
   return <div className="fade-in">
-    {profile?.role==='staff'&&<StaffHome tasks={tasks}/>}
     <PageTitle title={t('dash.title')} description={t('dash.desc')} action={<button className="text-link quiet-link" onClick={()=>nav('/tasks')}>{t('dash.viewAllTasks')} <ArrowUpRight size={17}/></button>}/>
 
     <div className="welcome-hero">

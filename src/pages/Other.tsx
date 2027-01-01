@@ -1,11 +1,11 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useAuth } from '../lib/auth'
-import { api, supabase } from '../lib/supabase'
+import { api, supabase, uploadEvidenceFile } from '../lib/supabase'
 import { Badge, Btn, Card, Empty, Field, Loader, PageTitle, SearchInput, TextInput } from '../components/UI'
 import { dateLabel, initials, when } from '../lib/utils'
 import { toast } from 'sonner'
-import { KeyRound, LockKeyhole, MessageSquare, Palette, ShieldCheck, Sparkles, Check, Grid2x2, Table2, History } from 'lucide-react'
+import { KeyRound, LockKeyhole, MessageSquare, Palette, ShieldCheck, Sparkles, Check, Grid2x2, Table2, History, Camera } from 'lucide-react'
 import { THEMES, useTheme } from '../lib/theme'
 import { useI18n } from '../lib/i18n'
 
@@ -89,6 +89,37 @@ export function Settings() {
   const [passwordNext, setPasswordNext] = useState('')
   const [testPhone, setTestPhone] = useState('')
   const [busy, setBusy] = useState(false)
+  const [avatarBusy, setAvatarBusy] = useState(false)
+
+  const monthPrefix = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kathmandu' }).slice(0, 7)
+  const { data: myMonthAtt = [] } = useQuery({
+    queryKey: ['my_month_att', profile?.id, monthPrefix],
+    enabled: Boolean(profile?.id),
+    queryFn: async () => {
+      const { data } = await supabase.from('attendance').select('work_date,worked_minutes').eq('user_id', profile!.id).limit(60)
+      return ((data || []) as { work_date: string; worked_minutes: number }[]).filter((r) => r.work_date.startsWith(monthPrefix))
+    },
+  })
+  const { data: myMonthLeaves = [] } = useQuery({
+    queryKey: ['my_month_leaves', profile?.id, monthPrefix],
+    enabled: Boolean(profile?.id),
+    queryFn: async () => {
+      const { data } = await supabase.from('leave_requests').select('start_date,status').eq('user_id', profile!.id).limit(40)
+      return ((data || []) as { start_date: string; status: string }[]).filter((r) => r.start_date.startsWith(monthPrefix) && r.status === 'Approved')
+    },
+  })
+  const myTotalHrs = Math.floor(myMonthAtt.reduce((s, r) => s + (Number(r.worked_minutes) || 0), 0) / 60)
+
+  async function uploadMyPhoto(file: File | undefined) {
+    if (!file || !profile) return
+    setAvatarBusy(true)
+    try {
+      const up = await uploadEvidenceFile(file)
+      await api('set_profile_avatar', { user_id: profile.id, avatar_url: up.url })
+      toast.success('Profile photo updated! Refresh to see everywhere.')
+      await qc.invalidateQueries({ queryKey: ['profiles'] })
+    } catch (e) { toast.error((e as Error).message) } finally { setAvatarBusy(false) }
+  }
 
   const { data: orgStatus } = useQuery({
     queryKey: ['org_settings_status'],
@@ -148,19 +179,34 @@ export function Settings() {
       <PageTitle title="My Profile & Settings" description="Account details, security, Aakash SMS and Gemini AI status." />
       <div className="settings-layout">
         <Card className="settings-card">
-          <div className="profile-hero">
-            <div className="avatar big-avatar">{initials(profile?.full_name || 'U')}</div>
-            <div>
-              <h2>{profile?.full_name}</h2>
-              <p>{profile?.designation || profile?.role}</p>
-              <Badge value={profile?.status || 'Active'} />
+          <div className="profile-hero" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+              {profile?.avatar_url ? (
+                <img src={profile.avatar_url} alt={profile.full_name} style={{ width: 64, height: 64, borderRadius: '50%', objectFit: 'cover', border: '2px solid var(--blue)' }} />
+              ) : (
+                <div className="avatar big-avatar">{initials(profile?.full_name || 'U')}</div>
+              )}
+              <div>
+                <h2>{profile?.full_name}</h2>
+                <p>{profile?.designation || profile?.role}</p>
+                <Badge value={profile?.status || 'Active'} />
+              </div>
             </div>
+            <label className="btn btn-secondary" style={{ cursor: avatarBusy ? 'wait' : 'pointer', minHeight: 36, padding: '0 12px', fontSize: 12 }}>
+              <Camera size={14} /> {avatarBusy ? 'Uploading…' : 'Change Photo'}
+              <input type="file" hidden accept="image/png,image/jpeg,image/webp" disabled={avatarBusy} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; void uploadMyPhoto(f) }} />
+            </label>
           </div>
           <div className="profile-details">
             <div><small>User code</small><b>{profile?.user_code}</b></div>
             <div><small>Email</small><b>{profile?.email}</b></div>
             <div><small>Company</small><b>{profile?.organization?.name || 'Global Era Group'}</b></div>
             <div><small>Member since</small><b>{dateLabel(profile?.created_at)}</b></div>
+          </div>
+          <div className="task-summary" style={{ gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', marginTop: 14, marginBottom: 0 }}>
+            <div className="qv-cell"><small>Present ({monthPrefix})</small><b style={{ fontSize: 18 }}>{myMonthAtt.length}d</b></div>
+            <div className="qv-cell"><small>Approved Leave</small><b style={{ fontSize: 18 }}>{myMonthLeaves.length}</b></div>
+            <div className="qv-cell"><small>Worked Hours</small><b style={{ fontSize: 18 }}>{myTotalHrs}h</b></div>
           </div>
         </Card>
 
