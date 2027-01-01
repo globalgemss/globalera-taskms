@@ -1469,6 +1469,143 @@ body {
   border-color: #a7f3d0;
 }
 
+/* =========================================================
+   Windows Explorer–style Document Drive Views & Panes
+   ========================================================= */
+.drive-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.drive-layout.has-pane {
+  grid-template-columns: minmax(0, 1fr) 310px;
+}
+@media (max-width: 960px) {
+  .drive-layout.has-pane { grid-template-columns: 1fr; }
+}
+.drive-side-pane {
+  background: var(--ds-surface);
+  border: 1px solid var(--ds-border);
+  border-radius: 14px;
+  padding: 16px;
+  position: sticky;
+  top: 76px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.drive-view-menu-wrap { position: relative; }
+.drive-view-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 220px;
+  background: var(--ds-surface);
+  border: 1px solid var(--ds-border);
+  border-radius: 14px;
+  box-shadow: 0 18px 40px -10px rgba(15,23,42,.24);
+  padding: 6px;
+  z-index: 40;
+}
+.drive-view-menu button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ds-text);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+}
+.drive-view-menu button:hover { background: var(--ds-surface-subtle); }
+.drive-view-menu button.active { background: var(--ds-info-bg); color: var(--blue); font-weight: 700; }
+.drive-view-sep { height: 1px; background: var(--ds-border); margin: 5px 4px; }
+
+/* Icon grids */
+.drive-grid-xlarge { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
+.drive-grid-large  { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 12px; }
+.drive-grid-medium { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 10px; }
+.drive-grid-small  { display: grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); gap: 8px; }
+.drive-grid-tiles  { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+.drive-list-multi  { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 6px; }
+.drive-list-content { display: flex; flex-direction: column; gap: 8px; }
+
+.drive-item {
+  border: 1px solid var(--ds-border);
+  background: var(--ds-surface);
+  border-radius: 12px;
+  overflow: hidden;
+  cursor: pointer;
+  transition: border-color .14s ease, box-shadow .14s ease, transform .14s ease;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.drive-item:hover { border-color: var(--ds-border-strong); box-shadow: var(--shadow-sm); }
+.drive-item.selected { border-color: var(--blue); box-shadow: 0 0 0 2px rgba(37,99,235,.18); }
+
+.drive-thumb {
+  width: 100%;
+  background: var(--ds-surface-subtle);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  position: relative;
+}
+.drive-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.drive-grid-xlarge .drive-thumb { height: 170px; }
+.drive-grid-large .drive-thumb  { height: 122px; }
+.drive-grid-medium .drive-thumb { height: 84px; }
+
+.drive-item-cap {
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.drive-item-name {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ds-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.drive-item-sub {
+  font-size: 11px;
+  color: var(--ds-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.drive-item-row {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+}
+.drive-thumb-sq {
+  flex-shrink: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--ds-surface-subtle);
+  display: grid;
+  place-items: center;
+}
+.drive-thumb-sq img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
 /* Quick View Pop-up Layout */
 .qv-focus-banner {
   display: flex;
