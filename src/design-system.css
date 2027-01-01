@@ -1116,6 +1116,283 @@ body {
   }
 }
 
+/* =========================================================
+   Ultra-Premium Task Card View + Color-Coded Icon Dock
+   ========================================================= */
+.tcard-ultra {
+  position: relative;
+  overflow: hidden;
+  border-radius: 18px !important;
+  padding: 16px 16px 14px !important;
+  gap: 13px !important;
+  border: 1px solid var(--ds-border) !important;
+  background: var(--ds-surface);
+  box-shadow: 0 1px 2px rgba(15,23,42,.04), 0 8px 24px -16px rgba(15,23,42,.16);
+  transition: transform .16s ease, box-shadow .16s ease, border-color .16s ease;
+}
+.tcard-ultra:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 10px rgba(15,23,42,.06), 0 18px 34px -18px rgba(37,99,235,.22);
+  border-color: var(--ds-border-strong) !important;
+}
+.tcard-ultra::before {
+  content: "";
+  position: absolute;
+  left: 0; top: 0; bottom: 0;
+  width: 4px;
+  background: var(--card-accent, var(--blue));
+}
+.tcard-ultra.task-tone-overdue { --card-accent: #e11d48; }
+.tcard-ultra.task-tone-progress { --card-accent: #2563eb; }
+.tcard-ultra.task-tone-review { --card-accent: #d97706; }
+.tcard-ultra.task-tone-done { --card-accent: #059669; }
+.tcard-ultra.task-tone-todo { --card-accent: #64748b; }
+
+.tcard-self-chip {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  background: #ecfdf5;
+  color: #047857;
+  border: 1px solid #a7f3d0;
+}
+
+.icon-dock {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 6px;
+}
+.itile {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px 2px 6px;
+  border-radius: 12px;
+  border: 1px solid var(--it-bd, var(--ds-border));
+  background: var(--it-bg, var(--ds-surface-subtle));
+  color: var(--it-fg, var(--ds-text-secondary));
+  cursor: pointer;
+  font-family: inherit;
+  transition: transform .14s ease, box-shadow .14s ease;
+}
+.itile:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 14px -8px rgba(15,23,42,.35);
+}
+.itile span {
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+}
+.itile.is-empty { opacity: 0.45; }
+.itile-pip {
+  position: absolute;
+  top: -4px; right: -4px;
+  min-width: 16px; height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  font-size: 9px;
+  font-weight: 800;
+  display: grid;
+  place-items: center;
+  background: #0f172a;
+  color: #fff;
+  border: 2px solid var(--ds-surface);
+}
+.itile-pip.pip-rose { background: #e11d48; }
+.itile-pip.pip-green { background: #059669; }
+.itile-pip.pip-amber { background: #d97706; }
+
+.it-project { --it-bg: #eef2ff; --it-fg: #4338ca; --it-bd: #c7d2fe; }
+.it-team    { --it-bg: #f5f3ff; --it-fg: #6d28d9; --it-bd: #ddd6fe; }
+.it-due     { --it-bg: #ecfdf5; --it-fg: #047857; --it-bd: #a7f3d0; }
+.it-due.overdue { --it-bg: #fff1f2; --it-fg: #be123c; --it-bd: #fecdd3; }
+.it-time    { --it-bg: #f1f5f9; --it-fg: #475569; --it-bd: #cbd5e1; }
+.it-time.running { --it-bg: #ecfdf5; --it-fg: #047857; --it-bd: #a7f3d0; }
+.it-time.paused  { --it-bg: #fffbeb; --it-fg: #b45309; --it-bd: #fde68a; }
+.it-notes   { --it-bg: #f0f9ff; --it-fg: #0369a1; --it-bd: #bae6fd; }
+.it-flag-urgent { --it-bg: #fff1f2; --it-fg: #be123c; --it-bd: #fecdd3; }
+.it-flag-high   { --it-bg: #fffbeb; --it-fg: #b45309; --it-bd: #fde68a; }
+.it-flag-normal { --it-bg: #f0f9ff; --it-fg: #0369a1; --it-bd: #bae6fd; }
+.it-flag-low    { --it-bg: #f1f5f9; --it-fg: #475569; --it-bd: #cbd5e1; }
+.it-view    { --it-bg: #eff6ff; --it-fg: #1d4ed8; --it-bd: #bfdbfe; }
+
+@media (max-width: 520px) {
+  .icon-dock { gap: 4px; }
+  .itile span { display: none; }
+  .itile { padding: 9px 2px; }
+}
+
+/* =========================================================
+   Trello-Style 2-Column Split Modal
+   ========================================================= */
+.trello-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(15,23,42,.48);
+  backdrop-filter: blur(4px);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  z-index: 90;
+}
+.trello-sheet {
+  width: min(1020px, 100%);
+  max-height: 92vh;
+  overflow-y: auto;
+  background: var(--ds-surface);
+  border-radius: 20px;
+  border: 1px solid var(--ds-border);
+  box-shadow: 0 28px 70px -18px rgba(15,23,42,.38);
+}
+.trello-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--ds-border);
+  background: var(--ds-surface-subtle);
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+.trello-head-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.trello-inbox-pill {
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: #eef2ff;
+  color: #3730a3;
+  border: 1px solid #c7d2fe;
+  font-size: 12px;
+  font-weight: 700;
+}
+.trello-head-actions { display: flex; align-items: center; gap: 4px; position: relative; }
+.trello-icon-btn {
+  width: 34px; height: 34px;
+  border-radius: 10px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ds-text-muted);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+.trello-icon-btn:hover { background: var(--ds-border); color: var(--ds-text); }
+.trello-menu {
+  position: absolute;
+  top: 40px; right: 34px;
+  width: 190px;
+  background: var(--ds-surface);
+  border: 1px solid var(--ds-border);
+  border-radius: 12px;
+  box-shadow: 0 16px 36px -8px rgba(15,23,42,.22);
+  padding: 6px;
+  z-index: 20;
+}
+.trello-menu button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ds-text);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+.trello-menu button:hover { background: var(--ds-surface-subtle); }
+.trello-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr);
+}
+@media (max-width: 820px) {
+  .trello-split { grid-template-columns: 1fr; }
+  .trello-right { border-left: 0 !important; border-top: 1px solid var(--ds-border); }
+}
+.trello-left { padding: 20px 24px 24px; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.trello-title-row { display: flex; align-items: flex-start; gap: 12px; }
+.trello-check-circle {
+  width: 24px; height: 24px;
+  margin-top: 3px;
+  border-radius: 50%;
+  border: 2px solid #94a3b8;
+  background: #fff;
+  cursor: pointer;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  transition: all .15s ease;
+}
+.trello-check-circle:hover { border-color: #10b981; }
+.trello-check-circle.done { background: #10b981; border-color: #10b981; }
+.trello-title-lg { margin: 0; font-size: 20px; font-weight: 800; line-height: 1.3; color: var(--ds-text); }
+.trello-title-lg.done { text-decoration: line-through; color: var(--ds-text-muted); }
+.trello-pill-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.trello-qpill {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 34px; padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--ds-border);
+  background: var(--ds-surface);
+  color: var(--ds-text);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.trello-qpill:hover { background: var(--ds-surface-subtle); }
+.trello-qpill.is-running { background: #ecfdf5; border-color: #a7f3d0; color: #047857; }
+.trello-qpill.is-paused { background: #fffbeb; border-color: #fde68a; color: #b45309; }
+.trello-sec-label { font-size: 11px; font-weight: 700; color: var(--ds-text-muted); text-transform: uppercase; letter-spacing: .04em; margin-bottom: 6px; }
+.trello-labels { display: flex; flex-wrap: wrap; gap: 6px; }
+.trello-lbl { height: 24px; padding: 0 10px; border-radius: 7px; font-size: 11.5px; font-weight: 700; display: inline-flex; align-items: center; color: #fff; }
+.trello-lbl.prio-urgent, .trello-lbl.lbl-rose { background: #e11d48; }
+.trello-lbl.prio-high { background: #d97706; }
+.trello-lbl.prio-normal { background: #2563eb; }
+.trello-lbl.prio-low { background: #64748b; }
+.trello-lbl.lbl-indigo { background: #4f46e5; }
+.trello-lbl.lbl-green { background: #059669; }
+.trello-desc-box {
+  width: 100%; min-height: 82px;
+  border: 1px solid var(--ds-border);
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-family: inherit;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--ds-text);
+  background: var(--ds-surface-subtle);
+  resize: vertical;
+}
+.trello-desc-box:focus { outline: none; border-color: var(--blue); background: var(--ds-surface); }
+.trello-save-inline { border: 0; background: var(--blue); color: #fff; border-radius: 6px; padding: 3px 9px; font-size: 11px; font-weight: 700; cursor: pointer; }
+.trello-cl-bar { height: 7px; border-radius: 999px; background: var(--ds-border); overflow: hidden; margin-bottom: 8px; }
+.trello-cl-bar i { display: block; height: 100%; background: #10b981; transition: width .2s ease; }
+.trello-cl-item { display: flex; align-items: center; gap: 9px; padding: 7px 10px; border-radius: 9px; background: var(--ds-surface-subtle); border: 1px solid var(--ds-border); font-size: 13px; cursor: pointer; }
+.trello-cl-item.done span { text-decoration: line-through; color: var(--ds-text-muted); }
+.trello-cl-add { display: flex; gap: 8px; margin-top: 8px; }
+.trello-cl-add input { flex: 1; height: 34px; border: 1px solid var(--ds-border); border-radius: 8px; padding: 0 10px; font-size: 13px; background: var(--ds-surface); color: var(--ds-text); }
+.trello-btn-sm { display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 12px; border-radius: 8px; border: 0; background: var(--blue); color: #fff; font-size: 12px; font-weight: 700; cursor: pointer; }
+.trello-btn-sm:disabled { opacity: 0.5; cursor: not-allowed; }
+.trello-right { border-left: 1px solid var(--ds-border); background: var(--ds-surface-subtle); padding: 18px; display: flex; flex-direction: column; gap: 12px; }
+.trello-cmt-box { background: var(--ds-surface); border: 1px solid var(--ds-border); border-radius: 12px; padding: 10px; }
+.trello-cmt-box textarea { width: 100%; border: 0; resize: none; font-family: inherit; font-size: 13px; min-height: 46px; background: transparent; color: var(--ds-text); }
+.trello-cmt-box textarea:focus { outline: none; }
+.trello-feed { display: flex; flex-direction: column; gap: 8px; max-height: 360px; overflow-y: auto; }
+.trello-ev { font-size: 12.5px; line-height: 1.4; padding: 4px 2px; color: var(--ds-text-secondary); }
+.trello-ev.is-comment { background: var(--ds-surface); border: 1px solid var(--ds-border); border-radius: 10px; padding: 8px 10px; color: var(--ds-text); }
+.trello-ev small { display: block; color: var(--ds-text-muted); font-size: 11px; margin-top: 2px; }
+
 /* Quick View Pop-up Layout */
 .qv-focus-banner {
   display: flex;

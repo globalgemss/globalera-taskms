@@ -7,6 +7,7 @@ import {api,supabase,uploadEvidenceFile} from '../lib/supabase'
 import {TimerPanel} from '../components/TimerPanel'
 import {TaskActivity} from '../components/TaskActivity'
 import {SmartKanbanBoard} from '../components/SmartKanbanBoard'
+import {TrelloTaskModal} from '../components/TrelloTaskModal'
 import {TaskClockStrip} from '../components/TaskClockStrip'
 import {useTimers,compactTime,liveSeconds,duration,timerKeys,type TaskTimer} from '../lib/timers'
 import {useAuth} from '../lib/auth'
@@ -43,6 +44,8 @@ export default function Tasks(){
  const [view,setViewState]=useState<ViewMode>(()=>readView())
  const [sortKey,setSortKey]=useState<SortKey>('default'),[sortDir,setSortDir]=useState<'asc'|'desc'>('asc')
  const [preview,setPreview]=useState<{task:Task;focus:PreviewFocus}|null>(null)
+ const [trelloTaskId,setTrelloTaskId]=useState<string|null>(null)
+ const trelloTask=trelloTaskId?tasks.find(x=>x.id===trelloTaskId)||null:null
  const [createOpen,setCreateOpen]=useState(false),[moving,setMoving]=useState(false),[timerBusyId,setTimerBusyId]=useState<string|null>(null),{unitId}=useUnit(),{data:timers=[]}=useTimers(),queryClient=useQueryClient()
  const hasRunningTimer=timers.some(z=>z.state==='running')
  const [now,setNow]=useState(()=>Date.now())
@@ -259,21 +262,27 @@ export default function Tasks(){
     {list.map(t=>{
      const overdue=isOverdue(t)
      const running=timers.some(z=>z.task_id===t.id&&z.state==='running')
-     return <div className={`task-card-pro ${taskToneClass(t)}`} key={t.id}>
+     const paused=!running&&timers.some(z=>z.task_id===t.id&&z.state==='paused')
+     const assignCount=t.task_assignees?.length||0
+     const flagCls=`it-flag-${(t.priority||'normal').toLowerCase()}`
+     return <div className={`task-card-pro tcard-ultra ${taskToneClass(t)}`} key={t.id}>
       <div className="task-card-pro-head">
-       <span className="task-mini-icon"><ListTodo size={16}/></span>
-       <span className="task-no-chip">{t.task_no}{isSelfTaskFor(t,profile?.id)?' · Self':''}</span>
+       <div style={{display:'flex',alignItems:'center',gap:8,minWidth:0}}>
+        <span className="task-mini-icon"><ListTodo size={16}/></span>
+        <span className="task-no-chip">{t.task_no}</span>
+        {isSelfTaskFor(t,profile?.id)?<span className="tcard-self-chip">Self</span>:null}
+       </div>
        <Badge value={t.priority}/>
       </div>
-      <button type="button" className="task-card-pro-title" onClick={()=>nav(`/tasks/${t.id}`)} title="Open full task details">{t.title}</button>
-      <div className="task-icon-bar" aria-label="Click an icon to view details in pop-up">
-       <button type="button" className="task-icon-chip" title="Project" aria-label="View project" onClick={()=>setPreview({task:t,focus:'project'})}><FolderKanban size={15}/></button>
-       <button type="button" className="task-icon-chip" title="Assignee" aria-label="View assignees" onClick={()=>setPreview({task:t,focus:'assignee'})}><UserRound size={15}/></button>
-       <button type="button" className={`task-icon-chip ${overdue?'chip-alert':''}`} title="Due Date" aria-label="View due date" onClick={()=>setPreview({task:t,focus:'due'})}><CalendarClock size={15}/></button>
-       <button type="button" className={`task-icon-chip ${running?'chip-active':''}`} title="Time & Timer" aria-label="View time" onClick={()=>setPreview({task:t,focus:'time'})}><Timer size={15}/></button>
-       <button type="button" className="task-icon-chip" title="Description" aria-label="View description" onClick={()=>setPreview({task:t,focus:'desc'})}><FileText size={15}/></button>
-       <button type="button" className="task-icon-chip" title="Priority & Status" aria-label="View priority" onClick={()=>setPreview({task:t,focus:'priority'})}><Flag size={15}/></button>
-       <button type="button" className="task-icon-chip" style={{marginLeft:'auto'}} title="Quick Preview Pop-up" aria-label="Full quick preview" onClick={()=>setPreview({task:t,focus:'overview'})}><Eye size={15}/></button>
+      <button type="button" className="task-card-pro-title" onClick={()=>setTrelloTaskId(t.id)} title="Open Trello-style Split View">{t.title}</button>
+      <div className="icon-dock" aria-label="Click an icon to preview details or View for split modal">
+       <button type="button" className="itile it-project" title="Project" aria-label="View project" onClick={()=>setPreview({task:t,focus:'project'})}><FolderKanban size={16}/><span>Project</span></button>
+       <button type="button" className="itile it-team" title="Team / Assignees" aria-label="View assignees" onClick={()=>setPreview({task:t,focus:'assignee'})}><UserRound size={16}/><span>Team</span>{assignCount>0&&<b className="itile-pip">{assignCount}</b>}</button>
+       <button type="button" className={`itile it-due ${overdue?'overdue':''}`} title="Due Date" aria-label="View due date" onClick={()=>setPreview({task:t,focus:'due'})}><CalendarClock size={16}/><span>Due</span>{overdue&&<b className="itile-pip pip-rose">!</b>}</button>
+       <button type="button" className={`itile it-time ${running?'running':paused?'paused':''}`} title="Time & Timer" aria-label="View time" onClick={()=>setPreview({task:t,focus:'time'})}><Timer size={16}/><span>Time</span>{running?<b className="itile-pip pip-green">●</b>:paused?<b className="itile-pip pip-amber">||</b>:null}</button>
+       <button type="button" className={`itile it-notes ${t.description?'':'is-empty'}`} title="Description / Notes" aria-label="View description" onClick={()=>setPreview({task:t,focus:'desc'})}><FileText size={16}/><span>Notes</span></button>
+       <button type="button" className={`itile ${flagCls}`} title="Priority & Status" aria-label="View priority" onClick={()=>setPreview({task:t,focus:'priority'})}><Flag size={16}/><span>Flag</span></button>
+       <button type="button" className="itile it-view" title="Open Trello Split View" aria-label="Open split view" onClick={()=>setTrelloTaskId(t.id)}><Eye size={16}/><span>View</span></button>
       </div>
       <div className="task-card-pro-foot">
        <Badge value={overdue?'Overdue':t.status}/>
@@ -293,7 +302,7 @@ export default function Tasks(){
   size={preview?.focus==='overview'?'form':'compact'}
   title={preview&&focusMeta?(preview.focus==='overview'?`${preview.task.task_no} · ${preview.task.title}`:`${focusMeta.label} · ${preview.task.task_no}`):'Task Details'}
   description={preview?(preview.focus==='overview'?`Status: ${isOverdue(preview.task)?'Overdue':preview.task.status} · Priority: ${preview.task.priority}`:preview.task.title):undefined}
-  footer={preview?<><Btn variant="secondary" type="button" onClick={()=>setPreview(null)}><X size={15}/> Close</Btn>{preview.focus==='project'&&preview.task.project_id?<Btn type="button" onClick={()=>{const pid=preview.task.project_id!;setPreview(null);nav(`/projects/${pid}`)}}>Open Project <ChevronRight size={15}/></Btn>:null}<Btn type="button" onClick={()=>{const id=preview.task.id;setPreview(null);nav(`/tasks/${id}`)}}>Open Task <ChevronRight size={15}/></Btn></>:undefined}
+  footer={preview?<><Btn variant="secondary" type="button" onClick={()=>setPreview(null)}><X size={15}/> Close</Btn><Btn variant="secondary" type="button" onClick={()=>{const id=preview.task.id;setPreview(null);setTrelloTaskId(id)}}>Split View</Btn>{preview.focus==='project'&&preview.task.project_id?<Btn type="button" onClick={()=>{const pid=preview.task.project_id!;setPreview(null);nav(`/projects/${pid}`)}}>Open Project <ChevronRight size={15}/></Btn>:null}<Btn type="button" onClick={()=>{const id=preview.task.id;setPreview(null);nav(`/tasks/${id}`)}}>Open Task <ChevronRight size={15}/></Btn></>:undefined}
  >
   {preview&&preview.focus==='project'&&(
    <div className="qv-grid" style={{gridTemplateColumns:'1fr'}}>
@@ -354,6 +363,7 @@ export default function Tasks(){
   )}
  </Surface>
 
+ <TrelloTaskModal task={trelloTask} timers={timers} now={now} onClose={()=>setTrelloTaskId(null)} onToggleTimer={(e,t)=>void toggleTaskTimer(e,t)}/>
  <TaskForm open={createOpen} onClose={()=>setCreateOpen(false)}/>
  </div>
 }
