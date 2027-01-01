@@ -5,6 +5,8 @@ import {
   Copy,
   Download,
   Edit3,
+  Maximize2,
+  Minimize2,
   MoveRight,
   RotateCcw,
   RotateCw,
@@ -73,6 +75,8 @@ export function FilePreviewModal({
   onDeleteForever: (f: PreviewableFile) => void
 }) {
   const [zoom, setZoom] = useState(1)
+  const [fitMode, setFitMode] = useState<'width' | 'page'>('width')
+  const [fullScreen, setFullScreen] = useState(false)
   const [rotate, setRotate] = useState(0)
   const [loading, setLoading] = useState(false)
   const [err, setErr] = useState('')
@@ -88,6 +92,7 @@ export function FilePreviewModal({
 
   useEffect(() => {
     setZoom(1)
+    setFitMode('width')
     setRotate(0)
     setErr('')
     setDocHtml('')
@@ -148,8 +153,8 @@ export function FilePreviewModal({
   const curSheet = sheets[activeSheet]
 
   return (
-    <div className="trello-backdrop" onClick={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="trello-sheet" style={{ width: 'min(1080px, 100%)', display: 'flex', flexDirection: 'column', maxHeight: '94vh' }} role="dialog" aria-modal="true" aria-label={file.name}>
+    <div className="trello-backdrop" style={fullScreen ? { padding: 0 } : undefined} onClick={(e) => e.target === e.currentTarget && onClose()}>
+      <div className="trello-sheet" style={{ width: fullScreen ? '100vw' : 'min(1120px, 100%)', height: fullScreen ? '100vh' : undefined, maxHeight: fullScreen ? '100vh' : '94vh', borderRadius: fullScreen ? 0 : undefined, display: 'flex', flexDirection: 'column' }} role="dialog" aria-modal="true" aria-label={file.name}>
         {/* Header */}
         <div className="trello-head">
           <div className="trello-head-left">
@@ -160,12 +165,17 @@ export function FilePreviewModal({
           <div className="trello-head-actions">
             {kind === 'image' && (
               <>
+                <button type="button" className={`trello-qpill ${fitMode === 'width' ? 'is-running' : ''}`} style={{ height: 28, padding: '0 8px', fontSize: 11 }} title="Fit to readable width (great for A4 letters)" onClick={() => { setFitMode('width'); setZoom(1) }}>Fit Width</button>
+                <button type="button" className={`trello-qpill ${fitMode === 'page' ? 'is-running' : ''}`} style={{ height: 28, padding: '0 8px', fontSize: 11 }} title="Fit full page in view" onClick={() => { setFitMode('page'); setZoom(1) }}>Fit Page</button>
                 <button type="button" className="trello-icon-btn" title="Zoom out" aria-label="Zoom out" onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.25).toFixed(2))))}><ZoomOut size={16} /></button>
                 <span className="muted" style={{ fontSize: 11.5, minWidth: 38, textAlign: 'center', fontWeight: 700 }}>{Math.round(zoom * 100)}%</span>
-                <button type="button" className="trello-icon-btn" title="Zoom in" aria-label="Zoom in" onClick={() => setZoom((z) => Math.min(3, Number((z + 0.25).toFixed(2))))}><ZoomIn size={16} /></button>
+                <button type="button" className="trello-icon-btn" title="Zoom in" aria-label="Zoom in" onClick={() => setZoom((z) => Math.min(3.5, Number((z + 0.25).toFixed(2))))}><ZoomIn size={16} /></button>
                 <button type="button" className="trello-icon-btn" title="Rotate 90°" aria-label="Rotate image" onClick={() => setRotate((r) => (r + 90) % 360)}><RotateCw size={16} /></button>
               </>
             )}
+            <button type="button" className="trello-icon-btn" title={fullScreen ? 'Exit full screen' : 'Full screen'} aria-label="Toggle full screen" onClick={() => setFullScreen((v) => !v)}>
+              {fullScreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+            </button>
             {prevFile && <button type="button" className="trello-icon-btn" title="Previous file" aria-label="Previous file" onClick={() => onSelectFile(prevFile)}><ChevronLeft size={18} /></button>}
             {nextFile && <button type="button" className="trello-icon-btn" title="Next file" aria-label="Next file" onClick={() => onSelectFile(nextFile)}><ChevronRight size={18} /></button>}
             <button type="button" className="trello-icon-btn" title="Close" aria-label="Close preview" onClick={onClose}><X size={18} /></button>
@@ -173,26 +183,50 @@ export function FilePreviewModal({
         </div>
 
         {/* Body */}
-        <div style={{ flex: 1, overflow: 'auto', padding: 18, background: kind === 'image' ? '#0f172a' : 'var(--ds-surface-subtle)', minHeight: 360, display: 'flex', flexDirection: 'column' }}>
+        <div
+          style={{
+            flex: 1,
+            overflow: 'auto',
+            padding: kind === 'image' ? '18px 20px' : 18,
+            background: kind === 'image' ? '#0f172a' : 'var(--ds-surface-subtle)',
+            minHeight: 380,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: kind === 'image' ? 'center' : 'stretch',
+          }}
+          onWheel={(e) => {
+            if (kind === 'image' && (e.ctrlKey || e.metaKey)) {
+              e.preventDefault()
+              setZoom((z) => Math.min(3.5, Math.max(0.5, Number((z + (e.deltaY < 0 ? 0.2 : -0.2)).toFixed(2)))))
+            }
+          }}
+        >
           {loading ? (
             <Loader />
           ) : err ? (
             <div className="error-box" style={{ margin: 'auto' }}>{err}</div>
           ) : kind === 'image' ? (
-            <div style={{ margin: 'auto', display: 'grid', placeItems: 'center', overflow: 'auto' }}>
-              <img
-                src={file.file_url}
-                alt={file.name}
-                style={{
-                  maxWidth: '100%',
-                  maxHeight: '68vh',
-                  borderRadius: 8,
-                  transform: `scale(${zoom}) rotate(${rotate}deg)`,
-                  transition: 'transform .18s ease',
-                  transformOrigin: 'center center',
-                }}
-              />
-            </div>
+            <img
+              src={file.file_url}
+              alt={file.name}
+              title="Double-click to toggle zoom · Ctrl+Scroll to zoom"
+              onDoubleClick={() => setZoom((z) => (z > 1.2 ? 1 : 1.75))}
+              style={{
+                width: fitMode === 'width' ? `${Math.round(Math.min(920, 920) * zoom)}px` : undefined,
+                maxWidth: fitMode === 'width' && zoom <= 1 ? '100%' : 'none',
+                maxHeight: fitMode === 'page' && zoom <= 1 ? (fullScreen ? '82vh' : '72vh') : undefined,
+                height: 'auto',
+                borderRadius: 6,
+                background: '#fff',
+                boxShadow: '0 10px 30px rgba(0,0,0,.45)',
+                transform: rotate ? `rotate(${rotate}deg)` : undefined,
+                transformOrigin: 'center center',
+                transition: 'width .16s ease, transform .18s ease',
+                cursor: zoom > 1.1 ? 'zoom-out' : 'zoom-in',
+                display: 'block',
+                flexShrink: 0,
+              }}
+            />
           ) : kind === 'pdf' ? (
             <iframe src={file.file_url} title={file.name} style={{ width: '100%', height: '70vh', border: '1px solid var(--ds-border)', borderRadius: 10, background: '#fff' }} />
           ) : kind === 'docx' ? (
