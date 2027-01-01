@@ -106,9 +106,6 @@ export default function Documents() {
   const [viewMenuOpen, setViewMenuOpen] = useState(false)
   const [selectedFileId, setSelectedFileId] = useState<string | null>(null)
   const [showArchived, setShowArchived] = useState(false)
-  const trashCount = useMemo(() => allFoldersCount() + allFilesCount(), [data])
-  function allFoldersCount() { return (data?.folders || []).filter((f) => Boolean(f.archived_at)).length }
-  function allFilesCount() { return (data?.files || []).filter((f) => Boolean(f.archived_at)).length }
   const [uploading, setUploading] = useState(false)
   const [busy, setBusy] = useState(false)
 
@@ -132,6 +129,10 @@ export default function Documents() {
   const refresh = () => qc.invalidateQueries({ queryKey: ['drive_list'] })
   const allFolders = data?.folders || []
   const allFiles = data?.files || []
+  const trashCount = useMemo(
+    () => allFolders.filter((f) => Boolean(f.archived_at)).length + allFiles.filter((f) => Boolean(f.archived_at)).length,
+    [allFolders, allFiles],
+  )
   const folderMap = useMemo(() => new Map(allFolders.map((f) => [f.id, f])), [allFolders])
   const currentFolder = currentFolderId ? folderMap.get(currentFolderId) || null : null
   const isAdmin = profile?.role === 'admin'
