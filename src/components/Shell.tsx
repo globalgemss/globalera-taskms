@@ -1,6 +1,6 @@
 import {useEffect,useState,type ReactNode} from 'react'
 import {NavLink,useLocation,useNavigate} from 'react-router-dom'
-import {LayoutDashboard,ListTodo,Users,FolderKanban,Megaphone,BarChart3,History,Settings,Bell,Menu,X,Plus,LogOut,UserRound,PanelLeftClose,Building2,CalendarDays,Repeat2,Timer,Fingerprint,ShieldCheck,Palette,Check,MessageSquare,Search,ChevronDown,ChevronRight,Globe,Wallet,HardDrive} from 'lucide-react'
+import {LayoutDashboard,ListTodo,Users,FolderKanban,Megaphone,BarChart3,History,Settings,Bell,Menu,X,Plus,LogOut,UserRound,PanelLeftClose,Building2,CalendarDays,Repeat2,Timer,Fingerprint,ShieldCheck,Palette,Check,MessageSquare,Search,ChevronDown,ChevronRight,Globe,Wallet,HardDrive,StickyNote} from 'lucide-react'
 import {todayBsLabel} from '../lib/nepaliDate'
 import {THEMES,useTheme} from '../lib/theme'
 import {useI18n,type I18nKey} from '../lib/i18n'
@@ -23,6 +23,7 @@ const dailyMenu:NavItem[]=[
  {url:'/tasks',labelKey:'nav.tasks',icon:ListTodo,roles:['admin','manager','staff'],match:['/tasks','/work-updates','/followups']},
  {url:'/projects',labelKey:'nav.projects',icon:FolderKanban,roles:['admin','manager','staff'],match:['/projects']},
  {url:'/documents',labelKey:'nav.documents',icon:HardDrive,roles:['admin','manager','staff']},
+ {url:'/notes',labelKey:'nav.notes',icon:StickyNote,roles:['admin','manager','staff']},
  {url:'/messages',labelKey:'nav.messages',icon:MessageSquare,roles:['admin','manager','staff']},
  {url:'/attendance',labelKey:'nav.attendance',icon:Fingerprint,roles:['admin','manager','staff'],match:['/attendance','/time']},
 ]

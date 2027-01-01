@@ -31,6 +31,7 @@ const dict = {
   'nav.payroll': { en: 'Payroll & Rent', ne: 'तलब र भाडा' },
   'nav.payslips': { en: 'My Payslips', ne: 'मेरो तलब रसिद' },
   'nav.documents': { en: 'Documents & Drive', ne: 'कागजात र फोल्डर' },
+  'nav.notes': { en: 'Notes & Voice', ne: 'नोट्स र भ्वाइस' },
   'pay.overview': { en: 'Overview', ne: 'सारांश' },
   'pay.salary': { en: 'Payroll (Salary)', ne: 'तलब (Payroll)' },
   'pay.setup': { en: 'Salary Setup', ne: 'तलब सेटअप' },

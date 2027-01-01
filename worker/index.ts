@@ -60,6 +60,11 @@ const ALLOWED_UPLOAD_TYPES = new Set([
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
   'application/vnd.ms-excel',
   'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  'audio/webm',
+  'audio/mp4',
+  'audio/ogg',
+  'audio/mpeg',
+  'audio/wav',
 ])
 
 const TRANSITIONS: Record<string, string[]> = {
@@ -2818,6 +2823,110 @@ Topic: """${topic}"""`
         }
       }
       return json({ success: true, deleted_files: trashedFiles.length }, 200, req)
+    }
+
+    // ========== PERSONAL NOTES, STICKY NOTES & VOICE NOTES ==========
+    case 'notes_list': {
+      const orgId = profile.org_id || 'org-global-era'
+      const rows = (await env.DB.prepare(
+        'SELECT * FROM taskms_personal_notes WHERE org_id=? AND user_id=? ORDER BY is_pinned DESC, updated_at DESC LIMIT 300'
+      ).bind(orgId, myId).all()).results || []
+      return json({ notes: rows }, 200, req)
+    }
+    case 'notes_create': {
+      const orgId = profile.org_id || 'org-global-era'
+      const kind = ['note', 'sticky', 'voice'].includes(String(body.kind)) ? String(body.kind) : 'note'
+      const title = safeText(body.title, 200) || (kind === 'sticky' ? 'Sticky Note' : kind === 'voice' ? 'Voice Memo' : 'Untitled Note')
+      const audioUrl = safeText(body.audio_url, 1000) || null
+      if (audioUrl && !isSafeUrl(audioUrl)) throw new Error('Invalid audio URL')
+      const id = crypto.randomUUID()
+      await env.DB.prepare(
+        'INSERT INTO taskms_personal_notes (id, org_id, user_id, kind, title, body, tag, color, audio_url, audio_seconds, transcript, is_pinned, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,0,?,?)'
+      ).bind(
+        id, orgId, myId, kind, title,
+        safeText(body.body, 8000) || null,
+        safeText(body.tag, 40) || (kind === 'voice' ? 'Voice' : 'Personal'),
+        safeText(body.color, 30) || '#fef9c3',
+        audioUrl,
+        Math.max(0, Math.round(Number(body.audio_seconds) || 0)),
+        safeText(body.transcript, 4000) || null,
+        ts, ts
+      ).run()
+      return json({ id }, 200, req)
+    }
+    case 'notes_update': {
+      const orgId = profile.org_id || 'org-global-era'
+      const id = String(body.id || '')
+      const cur = await env.DB.prepare('SELECT id FROM taskms_personal_notes WHERE id=? AND org_id=? AND user_id=?').bind(id, orgId, myId).first()
+      if (!cur) throw new Error('Note not found')
+      const sets: string[] = []
+      const params: unknown[] = []
+      if (Object.hasOwn(body, 'title')) { sets.push('title=?'); params.push(safeText(body.title, 200) || 'Untitled Note') }
+      if (Object.hasOwn(body, 'body')) { sets.push('body=?'); params.push(safeText(body.body, 8000) || null) }
+      if (Object.hasOwn(body, 'tag')) { sets.push('tag=?'); params.push(safeText(body.tag, 40) || 'Personal') }
+      if (Object.hasOwn(body, 'color')) { sets.push('color=?'); params.push(safeText(body.color, 30) || '#fef9c3') }
+      if (Object.hasOwn(body, 'transcript')) { sets.push('transcript=?'); params.push(safeText(body.transcript, 4000) || null) }
+      if (Object.hasOwn(body, 'is_pinned')) { sets.push('is_pinned=?'); params.push(body.is_pinned ? 1 : 0) }
+      if (Object.hasOwn(body, 'archived')) { sets.push('archived_at=?'); params.push(body.archived ? ts : null) }
+      if (sets.length) {
+        sets.push('updated_at=?'); params.push(ts, id)
+        await env.DB.prepare(`UPDATE taskms_personal_notes SET ${sets.join(', ')} WHERE id=?`).bind(...params).run()
+      }
+      return json({ success: true }, 200, req)
+    }
+    case 'notes_delete': {
+      const orgId = profile.org_id || 'org-global-era'
+      const id = String(body.id || '')
+      const cur = await env.DB.prepare('SELECT audio_url FROM taskms_personal_notes WHERE id=? AND org_id=? AND user_id=?').bind(id, orgId, myId).first<{ audio_url: string | null }>()
+      if (!cur) throw new Error('Note not found')
+      await env.DB.prepare('DELETE FROM taskms_personal_notes WHERE id=? AND org_id=? AND user_id=?').bind(id, orgId, myId).run()
+      if (cur.audio_url && cur.audio_url.includes('/api/files/')) {
+        const key = decodeURIComponent(cur.audio_url.split('/api/files/')[1] || '').split('?')[0]
+        if (key) { try { await env.FILES.delete(key) } catch { /* ignore */ } }
+      }
+      return json({ success: true }, 200, req)
+    }
+    case 'notes_share_to_chat': {
+      const orgId = profile.org_id || 'org-global-era'
+      const id = String(body.id || '')
+      const note = await env.DB.prepare('SELECT * FROM taskms_personal_notes WHERE id=? AND org_id=? AND user_id=?').bind(id, orgId, myId).first<Record<string, unknown>>()
+      if (!note) throw new Error('Note not found')
+      const unitId = await mustUnit(body.unit_id)
+      const recipientId = body.recipient_id ? String(body.recipient_id) : null
+      const projectId = !recipientId && body.project_id ? String(body.project_id) : null
+      const prefix = note.kind === 'voice' ? '[Voice Note]' : note.kind === 'sticky' ? '[Sticky Note]' : '[Note]'
+      const text = `${prefix} ${String(note.title || '')}${note.body ? `\n${String(note.body).slice(0, 1200)}` : ''}${note.transcript ? `\n"${String(note.transcript).slice(0, 800)}"` : ''}`
+      await env.DB.prepare(
+        'INSERT INTO taskms_chat_messages (id, org_id, unit_id, project_id, sender_id, recipient_id, body, attachment_url, attachment_name, is_pinned, created_at) VALUES (?,?,?,?,?,?,?,?,?,0,?)'
+      ).bind(
+        crypto.randomUUID(), orgId, unitId, projectId, myId, recipientId,
+        text.slice(0, 3000),
+        note.audio_url ? String(note.audio_url) : null,
+        note.audio_url ? `${String(note.title || 'Voice Note')}.webm` : null,
+        ts
+      ).run()
+      if (recipientId && recipientId !== myId) {
+        await notifyUsers(env, [recipientId], `Shared note from ${profile.full_name}`, String(note.title || 'Note').slice(0, 100))
+      }
+      return json({ success: true }, 200, req)
+    }
+    case 'notes_convert_to_task': {
+      const orgId = profile.org_id || 'org-global-era'
+      const id = String(body.id || '')
+      const note = await env.DB.prepare('SELECT * FROM taskms_personal_notes WHERE id=? AND org_id=? AND user_id=?').bind(id, orgId, myId).first<Record<string, unknown>>()
+      if (!note) throw new Error('Note not found')
+      const unitId = await mustUnit(body.unit_id)
+      const taskId = crypto.randomUUID()
+      const taskNo = await nextCode(env, 'task_no', 'TSK')
+      const title = safeText(note.title || note.body || 'New Task', 220)
+      const desc = safeText(note.body || note.transcript || '', 4000) || null
+      await env.DB.prepare(
+        "INSERT INTO taskms_tasks (id, org_id, unit_id, task_no, title, description, priority, status, progress, estimated_minutes, created_by, supervisor_id, client_request_id, created_at, updated_at) VALUES (?,?,?,?,?,?,'Normal','Assigned',0,60,?,?,?,?,?)"
+      ).bind(taskId, orgId, unitId, taskNo, title, desc, myId, myId, crypto.randomUUID(), ts, ts).run()
+      await env.DB.prepare('INSERT INTO taskms_task_assignees (id, task_id, user_id, assigned_by, progress, assigned_at) VALUES (?,?,?,?,0,?)')
+        .bind(crypto.randomUUID(), taskId, myId, myId, ts).run()
+      await addTimeline(env, taskId, myId, 'Created from Note', `Converted from ${String(note.kind)}`)
+      return json({ task: { id: taskId, task_no: taskNo } }, 200, req)
     }
     default:
       return err(`Unknown action: ${action}`, 400, req)
