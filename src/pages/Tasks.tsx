@@ -1,20 +1,20 @@
 import {useMemo,useState,useEffect} from 'react'
 import {useNavigate,useParams,useSearchParams} from 'react-router-dom'
 import {useQuery,useQueryClient} from '@tanstack/react-query'
-import {CalendarClock,CheckCircle2,ChevronRight,Clock3,Filter,MessageSquare,Plus,Send,UserRound,RotateCcw,ArrowLeft,UserPlus,AlertTriangle,ListTodo,Flag,Milestone,Timer,LayoutGrid,Table2,Grid2x2,Eye,FolderKanban,FileText,ArrowUpDown,X,Play,Pause} from 'lucide-react'
+import {CalendarClock,CheckCircle2,ChevronRight,Clock3,Filter,MessageSquare,Plus,Send,UserRound,RotateCcw,ArrowLeft,UserPlus,AlertTriangle,ListTodo,Flag,Milestone,Timer,LayoutGrid,Table2,Grid2x2,Eye,FolderKanban,FileText,ArrowUpDown,X,Play,Pause,BookmarkPlus,Archive} from 'lucide-react'
 import {toast} from 'sonner'
 import {api,supabase,uploadEvidenceFile} from '../lib/supabase'
 import {TimerPanel} from '../components/TimerPanel'
 import {TaskActivity} from '../components/TaskActivity'
 import {SmartKanbanBoard} from '../components/SmartKanbanBoard'
-import {TrelloTaskModal} from '../components/TrelloTaskModal'
+import {TrelloTaskModal,parseTaskLabels} from '../components/TrelloTaskModal'
 import {TaskClockStrip} from '../components/TaskClockStrip'
 import {useTimers,compactTime,liveSeconds,duration,timerKeys,type TaskTimer} from '../lib/timers'
 import {useAuth} from '../lib/auth'
 import {useUnit} from '../lib/units'
 import {useI18n} from '../lib/i18n'
 import {useTasks,useProfiles,useProjects,keys} from '../lib/data'
-import type {Task,Timeline,TaskNote,Followup} from '../lib/types'
+import type {Task,TaskLabel,TaskTemplate,Timeline,TaskNote,Followup} from '../lib/types'
 import {priorities,statuses,dateLabel,isOverdue,when} from '../lib/utils'
 import {Badge,Btn,Card,Field,Loader,PageTitle,SearchInput,Select,Surface,TextInput,TextArea,Empty} from '../components/UI'
 
@@ -40,7 +40,13 @@ function taskToneClass(t:Task){
 const defaultTask=()=>({unit_id:'',title:'',description:'',project_id:'',priority:'Normal',assignees:[] as string[],due_date:'',start_date:'',due_time:'',supervisor_id:'',estimated_minutes:60})
 export default function Tasks(){
  const nav=useNavigate(),[params,setParams]=useSearchParams(),{profile}=useAuth(),{t:tr}=useI18n(),{data:tasks=[],isLoading,error}=useTasks()
- const [q,setQ]=useState(''),[status,setStatus]=useState('All'),[priority,setPriority]=useState('All')
+ const [q,setQ]=useState(''),[status,setStatus]=useState('All'),[priority,setPriority]=useState('All'),[labelFilter,setLabelFilter]=useState('All'),[showArchived,setShowArchived]=useState(false)
+ const [quickTitle,setQuickTitle]=useState(''),[quickBusy,setQuickBusy]=useState(false),[tplOpen,setTplOpen]=useState(false)
+ const {units}=useUnit()
+ const {data:trelloMeta}=useQuery({queryKey:['trello_meta'],queryFn:()=>api<{labels:TaskLabel[];templates:TaskTemplate[];watched_task_ids:string[]}>('trello_meta')})
+ const orgLabels=trelloMeta?.labels||[]
+ const templates=trelloMeta?.templates||[]
+ const watchedSet=useMemo(()=>new Set(trelloMeta?.watched_task_ids||[]),[trelloMeta?.watched_task_ids])
  const [view,setViewState]=useState<ViewMode>(()=>readView())
  const [sortKey,setSortKey]=useState<SortKey>('default'),[sortDir,setSortDir]=useState<'asc'|'desc'>('asc')
  const [preview,setPreview]=useState<{task:Task;focus:PreviewFocus}|null>(null)
@@ -176,8 +182,39 @@ export default function Tasks(){
   }catch(e){toast.error((e as Error).message)}finally{setMoving(false)}
  }
 
+ async function quickCreateTask(e:React.FormEvent){
+  e.preventDefault()
+  const title=quickTitle.trim()
+  if(title.length<3||quickBusy)return
+  const uId=unitId||units[0]?.id||''
+  if(!uId){toast.error('Select a workspace first');return}
+  setQuickBusy(true)
+  try{
+   await api('create_task',{unit_id:uId,title,priority:'Normal',assignees:profile?.id?[profile.id]:[],client_request_id:crypto.randomUUID()})
+   setQuickTitle('')
+   toast.success('Quick task added!')
+   await queryClient.invalidateQueries({queryKey:keys.tasks})
+  }catch(err){toast.error((err as Error).message)}finally{setQuickBusy(false)}
+ }
+ async function useTemplate(tpl:TaskTemplate){
+  const uId=unitId||tpl.unit_id||units[0]?.id||''
+  if(!uId){toast.error('Select a workspace first');return}
+  try{
+   await api('create_from_template',{template_id:tpl.id,unit_id:uId})
+   setTplOpen(false)
+   toast.success(`Created task from template: ${tpl.name}`)
+   await queryClient.invalidateQueries({queryKey:keys.tasks})
+  }catch(err){toast.error((err as Error).message)}
+ }
  const list=useMemo(()=>{
-  const filtered=tasks.filter(t=>(status==='All'||(status==='Overdue'?isOverdue(t):t.status===status))&&(priority==='All'||t.priority===priority)&&[t.title,t.task_no,t.projects?.name||'',taskAssigneeText(t)].join(' ').toLowerCase().includes(q.toLowerCase()))
+  const filtered=tasks.filter(t=>{
+   if(!showArchived&&t.archived_at)return false
+   if(showArchived&&!t.archived_at)return false
+   if(status!=='All'&&(status==='Overdue'?!isOverdue(t):t.status!==status))return false
+   if(priority!=='All'&&t.priority!==priority)return false
+   if(labelFilter!=='All'&&!parseTaskLabels(t.labels_json).some(l=>l.name===labelFilter))return false
+   return [t.title,t.task_no,t.projects?.name||'',taskAssigneeText(t)].join(' ').toLowerCase().includes(q.toLowerCase())
+  })
   if(sortKey==='default')return filtered
   const mul=sortDir==='asc'?1:-1
   return [...filtered].sort((a,b)=>{
@@ -187,7 +224,7 @@ export default function Tasks(){
    if(sortKey==='due_date')return (a.due_date||'9999-12-31').localeCompare(b.due_date||'9999-12-31')*mul
    return 0
   })
- },[tasks,q,status,priority,sortKey,sortDir])
+ },[tasks,q,status,priority,labelFilter,showArchived,sortKey,sortDir])
 
  const previewSecs=preview?timers.filter(z=>z.task_id===preview.task.id).reduce((a,z)=>a+liveSeconds(z),0):0
  const focusMeta=preview?({
@@ -201,13 +238,20 @@ export default function Tasks(){
  }[preview.focus]):null
  const FocusIcon=focusMeta?.icon||Eye
 
- return <div className="fade-in"><PageTitle title={tr('page.tasksTitle')} description={tr('page.tasksDesc')} action={<Btn onClick={()=>setCreateOpen(true)}><Plus size={17}/>{profile?.role==='staff'?'Add My Task':tr('dash.createTask')}</Btn>}/>
+ return <div className="fade-in"><PageTitle title={tr('page.tasksTitle')} description={tr('page.tasksDesc')} action={<div style={{display:'flex',gap:8,flexWrap:'wrap'}}><Btn variant="secondary" onClick={()=>setTplOpen(true)}><BookmarkPlus size={16}/> Templates</Btn><Btn onClick={()=>setCreateOpen(true)}><Plus size={17}/>{profile?.role==='staff'?'Add My Task':tr('dash.createTask')}</Btn></div>}/>
+ <form className="quick-capture-bar" onSubmit={quickCreateTask}>
+  <Plus size={16} style={{color:'var(--blue)',flexShrink:0}}/>
+  <input value={quickTitle} onChange={e=>setQuickTitle(e.target.value)} placeholder={profile?.role==='staff'?'Quick Inbox: type a task and press Enter (Self Task)…':'Quick add card: type a task title and press Enter…'}/>
+  {quickTitle.trim().length>=3&&<Btn type="submit" loading={quickBusy}>Add</Btn>}
+ </form>
  <div className="task-summary"><Card><strong>{tasks.length}</strong><span>Total Tasks</span></Card><Card><strong>{tasks.filter(t=>t.status==='In Progress').length}</strong><span>In Progress</span></Card><Card><strong>{tasks.filter(isOverdue).length}</strong><span>Overdue</span></Card><Card><strong>{tasks.filter(t=>t.status==='Completed').length}</strong><span>Completed</span></Card></div>
  <Card className="list-panel">
   <div className="list-toolbar">
    <SearchInput value={q} onChange={setQ} placeholder="Search by ID, title, project or assignee…"/>
    <div className="toolbar-select"><Filter size={16}/><Select aria-label="Filter by status" value={status} onChange={e=>setStatus(e.target.value)}><option>All</option>{[...statuses,'Overdue'].map(s=><option key={s}>{s}</option>)}</Select></div>
    <Select aria-label="Filter by priority" className="filter-priority" value={priority} onChange={e=>setPriority(e.target.value)}><option>All</option>{priorities.map(s=><option key={s}>{s}</option>)}</Select>
+   {orgLabels.length>0&&<Select aria-label="Filter by label" value={labelFilter} onChange={e=>setLabelFilter(e.target.value)} style={{maxWidth:130}}><option value="All">All Labels</option>{orgLabels.map(l=><option key={l.id} value={l.name}>{l.name}</option>)}</Select>}
+   <button type="button" className={`tbl-icon-btn ${showArchived?'active':''}`} style={{width:'auto',padding:'0 10px',gap:5,display:'inline-flex',border:'1px solid var(--ds-border)',background:showArchived?'var(--ds-info-bg)':undefined,color:showArchived?'var(--blue)':undefined}} title="Toggle Archived Tasks" onClick={()=>setShowArchived(v=>!v)}><Archive size={14}/><span style={{fontSize:12,fontWeight:600}}>{showArchived?'Archived':'Active'}</span></button>
    <div className="view-switch" role="tablist" aria-label="Task view mode">
     <button type="button" role="tab" aria-selected={view==='board'} className={view==='board'?'active':''} onClick={()=>setView('board')}><LayoutGrid size={14}/><span>Board</span></button>
     <button type="button" role="tab" aria-selected={view==='table'} className={view==='table'?'active':''} onClick={()=>setView('table')}><Table2 size={14}/><span>Table</span></button>
@@ -265,7 +309,10 @@ export default function Tasks(){
      const paused=!running&&timers.some(z=>z.task_id===t.id&&z.state==='paused')
      const assignCount=t.task_assignees?.length||0
      const flagCls=`it-flag-${(t.priority||'normal').toLowerCase()}`
+     const cardLabels=parseTaskLabels(t.labels_json)
+     const coverIsImg=Boolean(t.cover_value&&/^https?:|^\/api\//.test(t.cover_value))
      return <div className={`task-card-pro tcard-ultra ${taskToneClass(t)}`} key={t.id}>
+      {t.cover_value&&(coverIsImg?<img src={t.cover_value} alt="cover" className="tcard-cover-img"/>:<div className="tcard-cover-strip" style={{background:t.cover_value}}/>)}
       <div className="task-card-pro-head">
        <div style={{display:'flex',alignItems:'center',gap:8,minWidth:0}}>
         <span className="task-mini-icon"><ListTodo size={16}/></span>
@@ -275,6 +322,7 @@ export default function Tasks(){
        <Badge value={t.priority}/>
       </div>
       <button type="button" className="task-card-pro-title" onClick={()=>setTrelloTaskId(t.id)} title="Open Trello-style Split View">{t.title}</button>
+      {cardLabels.length>0&&<div className="tcard-custom-labels">{cardLabels.map(l=><span key={l.name} className="tcard-lbl-chip" style={{background:l.color}}>{l.name}</span>)}</div>}
       <div className="icon-dock" aria-label="Click an icon to preview details or View for split modal">
        <button type="button" className="itile it-project" title="Project" aria-label="View project" onClick={()=>setPreview({task:t,focus:'project'})}><FolderKanban size={16}/><span>Project</span></button>
        <button type="button" className="itile it-team" title="Team / Assignees" aria-label="View assignees" onClick={()=>setPreview({task:t,focus:'assignee'})}><UserRound size={16}/><span>Team</span>{assignCount>0&&<b className="itile-pip">{assignCount}</b>}</button>
@@ -363,7 +411,10 @@ export default function Tasks(){
   )}
  </Surface>
 
- <TrelloTaskModal task={trelloTask} timers={timers} now={now} onClose={()=>setTrelloTaskId(null)} onToggleTimer={(e,t)=>void toggleTaskTimer(e,t)}/>
+ <TrelloTaskModal task={trelloTask} timers={timers} now={now} orgLabels={orgLabels} isWatching={Boolean(trelloTask&&watchedSet.has(trelloTask.id))} onClose={()=>setTrelloTaskId(null)} onToggleTimer={(e,t)=>void toggleTaskTimer(e,t)}/>
+ <Surface open={tplOpen} onOpenChange={setTplOpen} size="compact" title="Task & Checklist Templates" description="Create a new task with checklists in 1 click (great for Caregiver, Silai, Parlour batches).">
+  {templates.length?<div className="form-stack">{templates.map(tpl=><div key={tpl.id} className="qv-cell" style={{display:'flex',justifyContent:'space-between',alignItems:'center',gap:10}}><div><b style={{display:'block'}}>{tpl.name}</b><small>{tpl.priority} · {tpl.estimated_minutes}m</small></div><Btn onClick={()=>void useTemplate(tpl)}>Use</Btn></div>)}</div>:<Empty title="No templates saved yet" description="Open any task in Split View → ••• menu → Save as Template."/>}
+ </Surface>
  <TaskForm open={createOpen} onClose={()=>setCreateOpen(false)}/>
  </div>
 }

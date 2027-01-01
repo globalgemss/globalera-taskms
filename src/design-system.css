@@ -1393,6 +1393,82 @@ body {
 .trello-ev.is-comment { background: var(--ds-surface); border: 1px solid var(--ds-border); border-radius: 10px; padding: 8px 10px; color: var(--ds-text); }
 .trello-ev small { display: block; color: var(--ds-text-muted); font-size: 11px; margin-top: 2px; }
 
+/* Card Cover, Quick Capture & Custom Label Swatches */
+.tcard-cover-strip {
+  height: 10px;
+  margin: -16px -16px 2px -16px;
+  width: calc(100% + 32px);
+  background-size: cover;
+  background-position: center;
+}
+.tcard-cover-img {
+  height: 92px;
+  margin: -16px -16px 4px -16px;
+  width: calc(100% + 32px);
+  object-fit: cover;
+  display: block;
+}
+.tcard-custom-labels {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.tcard-lbl-chip {
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #fff;
+  display: inline-flex;
+  align-items: center;
+}
+.quick-capture-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 12px;
+  border-radius: 12px;
+  border: 1px dashed var(--ds-border-strong);
+  background: var(--ds-surface-subtle);
+}
+.quick-capture-bar input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  font-size: 13.5px;
+  color: var(--ds-text);
+  outline: none;
+}
+.trello-swatch-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 8px 10px;
+  background: var(--ds-surface-subtle);
+  border: 1px solid var(--ds-border);
+  border-radius: 10px;
+}
+.trello-swatch {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  border: 2px solid transparent;
+  cursor: pointer;
+}
+.trello-swatch.active {
+  border-color: #0f172a;
+  transform: scale(1.08);
+}
+.trello-icon-btn.is-watching {
+  background: #ecfdf5;
+  color: #047857;
+  border-color: #a7f3d0;
+}
+
 /* Quick View Pop-up Layout */
 .qv-focus-banner {
   display: flex;

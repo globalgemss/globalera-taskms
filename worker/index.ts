@@ -1298,6 +1298,12 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       await env.DB.prepare('INSERT INTO taskms_task_notes (id, task_id, author_id, body, visibility, note_type, attachment_url, is_pinned, created_at) VALUES (?,?,?,?,?,?,?,0,?)')
         .bind(crypto.randomUUID(), t.id, myId, content, visibility, noteType, attachment, ts).run()
       await addTimeline(env, t.id, myId, 'Note Added', `${noteType} note added`, visibility)
+      // Notify any watchers (excluding the author)
+      if (visibility === 'Team') {
+        const wRes = await env.DB.prepare('SELECT user_id FROM taskms_task_watchers WHERE task_id=? AND user_id!=?').bind(t.id, myId).all<{ user_id: string }>()
+        const wIds = (wRes.results || []).map((w) => w.user_id)
+        if (wIds.length) await notifyUsers(env, wIds, `Comment on ${t.task_no || 'Task'}`, `${profile.full_name}: ${content.slice(0, 120)}`, t.id)
+      }
       return json({ success: true }, 200, req)
     }
     case 'edit_task_note': {
@@ -2447,6 +2453,134 @@ Topic: """${topic}"""`
         ts, id
       ).run()
       return json({ success: true, total_payable: total, status }, 200, req)
+    }
+
+    // ========== TRELLO-STYLE FEATURES (LABELS, COVERS, ARCHIVE, WATCH, TEMPLATES) ==========
+    case 'trello_meta': {
+      const orgId = profile.org_id || 'org-global-era'
+      let labels = (await env.DB.prepare('SELECT id, name, color FROM taskms_task_labels WHERE org_id=? ORDER BY name').bind(orgId).all()).results || []
+      if (!labels.length) {
+        const defaults = [
+          { name: 'Caregiver', color: '#059669' },
+          { name: 'Silai', color: '#7c3aed' },
+          { name: 'Parlour', color: '#db2777' },
+          { name: 'CTEVT', color: '#d97706' },
+        ]
+        for (const d of defaults) {
+          await env.DB.prepare('INSERT OR IGNORE INTO taskms_task_labels (id, org_id, name, color, created_at) VALUES (?,?,?,?,?)')
+            .bind(crypto.randomUUID(), orgId, d.name, d.color, ts).run()
+        }
+        labels = (await env.DB.prepare('SELECT id, name, color FROM taskms_task_labels WHERE org_id=? ORDER BY name').bind(orgId).all()).results || []
+      }
+      const [tplRes, watchRes] = await Promise.all([
+        env.DB.prepare('SELECT id, unit_id, name, title, description, priority, estimated_minutes, checklist_json, cover_value, labels_json, created_at FROM taskms_task_templates WHERE org_id=? ORDER BY created_at DESC LIMIT 60').bind(orgId).all(),
+        env.DB.prepare('SELECT task_id FROM taskms_task_watchers WHERE user_id=?').bind(myId).all<{ task_id: string }>(),
+      ])
+      return json({
+        labels,
+        templates: tplRes.results || [],
+        watched_task_ids: (watchRes.results || []).map((w) => w.task_id),
+      }, 200, req)
+    }
+    case 'save_task_label': {
+      managerOnly()
+      const orgId = profile.org_id || 'org-global-era'
+      const name = safeText(body.name, 40)
+      if (name.length < 2) throw new Error('Label name required')
+      const color = /^#[0-9a-fA-F]{6}$/.test(String(body.color || '')) ? String(body.color) : '#2563eb'
+      const id = crypto.randomUUID()
+      await env.DB.prepare(
+        'INSERT INTO taskms_task_labels (id, org_id, name, color, created_at) VALUES (?,?,?,?,?) ON CONFLICT(org_id, name) DO UPDATE SET color=excluded.color'
+      ).bind(id, orgId, name, color, ts).run()
+      return json({ success: true, id, name, color }, 200, req)
+    }
+    case 'update_task_meta': {
+      const t = await task()
+      const isSelfOwner = profile.role === 'staff' && t.created_by === myId
+      if (profile.role === 'staff' && !isSelfOwner) throw new Error('Only Admin/Manager or Self Task owner can update card metadata')
+      const sets: string[] = []
+      const params: unknown[] = []
+      if (Object.hasOwn(body, 'archived')) {
+        sets.push('archived_at=?')
+        params.push(body.archived ? ts : null)
+      }
+      if (Object.hasOwn(body, 'cover_value')) {
+        const cv = safeText(body.cover_value, 600)
+        if (cv && !cv.startsWith('#') && !cv.startsWith('linear-gradient(') && !isSafeUrl(cv)) {
+          throw new Error('Invalid cover value')
+        }
+        sets.push('cover_value=?')
+        params.push(cv || null)
+      }
+      if (Object.hasOwn(body, 'labels_json')) {
+        const raw = typeof body.labels_json === 'string' ? body.labels_json : JSON.stringify(Array.isArray(body.labels_json) ? body.labels_json : [])
+        sets.push('labels_json=?')
+        params.push(raw.slice(0, 2000))
+      }
+      if (sets.length) {
+        sets.push('updated_at=?')
+        params.push(ts, t.id)
+        await env.DB.prepare(`UPDATE taskms_tasks SET ${sets.join(', ')} WHERE id=?`).bind(...params).run()
+        if (Object.hasOwn(body, 'archived')) {
+          await addTimeline(env, t.id, myId, body.archived ? 'Archived' : 'Restored', body.archived ? 'Task archived' : 'Task restored from archive')
+        }
+      }
+      return json({ success: true }, 200, req)
+    }
+    case 'toggle_task_watch': {
+      const t = await task()
+      const exists = await env.DB.prepare('SELECT 1 AS ok FROM taskms_task_watchers WHERE task_id=? AND user_id=?').bind(t.id, myId).first()
+      if (exists) {
+        await env.DB.prepare('DELETE FROM taskms_task_watchers WHERE task_id=? AND user_id=?').bind(t.id, myId).run()
+        return json({ watching: false }, 200, req)
+      }
+      await env.DB.prepare('INSERT INTO taskms_task_watchers (task_id, user_id, created_at) VALUES (?,?,?)').bind(t.id, myId, ts).run()
+      return json({ watching: true }, 200, req)
+    }
+    case 'save_task_template': {
+      const orgId = profile.org_id || 'org-global-era'
+      const t = await task()
+      const tplName = safeText(body.name || t.title, 120)
+      if (tplName.length < 2) throw new Error('Template name required')
+      const clRes = await env.DB.prepare('SELECT label FROM taskms_task_checklist WHERE task_id=? ORDER BY sort_order').bind(t.id).all<{ label: string }>()
+      const clJson = JSON.stringify((clRes.results || []).map((c) => c.label))
+      const id = crypto.randomUUID()
+      await env.DB.prepare(
+        'INSERT INTO taskms_task_templates (id, org_id, unit_id, name, title, description, priority, estimated_minutes, checklist_json, cover_value, labels_json, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)'
+      ).bind(id, orgId, t.unit_id, tplName, t.title, t.description || null, t.priority || 'Normal', t.estimated_minutes || 60, clJson, t.cover_value || null, t.labels_json || null, myId, ts).run()
+      return json({ id, name: tplName }, 200, req)
+    }
+    case 'create_from_template': {
+      const orgId = profile.org_id || 'org-global-era'
+      const tplId = String(body.template_id || '')
+      const tpl = await env.DB.prepare('SELECT * FROM taskms_task_templates WHERE id=? AND org_id=?').bind(tplId, orgId).first<Record<string, unknown>>()
+      if (!tpl) throw new Error('Template not found')
+      const unitId = await mustUnit(body.unit_id || tpl.unit_id)
+      const taskId = crypto.randomUUID()
+      const taskNo = await nextCode(env, 'task_no', 'TSK')
+      await env.DB.prepare(
+        `INSERT INTO taskms_tasks (id, org_id, unit_id, task_no, title, description, priority, status, progress, estimated_minutes, cover_value, labels_json, created_by, supervisor_id, client_request_id, created_at, updated_at)
+         VALUES (?,?,?,?,?,?,?,'Assigned',0,?,?,?,?,?,?,?,?)`
+      ).bind(
+        taskId, orgId, unitId, taskNo,
+        safeText(body.title || tpl.title, 220),
+        tpl.description || null,
+        String(tpl.priority || 'Normal'),
+        Number(tpl.estimated_minutes || 60),
+        tpl.cover_value || null,
+        tpl.labels_json || null,
+        myId, myId, crypto.randomUUID(), ts, ts
+      ).run()
+      await env.DB.prepare('INSERT INTO taskms_task_assignees (id, task_id, user_id, assigned_by, progress, assigned_at) VALUES (?,?,?,?,0,?)')
+        .bind(crypto.randomUUID(), taskId, myId, myId, ts).run()
+      let items: string[] = []
+      try { items = JSON.parse(String(tpl.checklist_json || '[]')) } catch { items = [] }
+      for (let idx = 0; idx < items.length; idx++) {
+        await env.DB.prepare('INSERT INTO taskms_task_checklist (id, task_id, label, is_done, sort_order, created_by, created_at) VALUES (?,?,?,0,?,?,?)')
+          .bind(crypto.randomUUID(), taskId, safeText(items[idx], 220), idx, myId, ts).run()
+      }
+      await addTimeline(env, taskId, myId, 'Created from Template', `Template: ${tpl.name}`)
+      return json({ task: { id: taskId, task_no: taskNo } }, 200, req)
     }
     default:
       return err(`Unknown action: ${action}`, 400, req)
