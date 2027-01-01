@@ -2,6 +2,7 @@ import {useEffect,useMemo,useState} from 'react'
 import {useNavigate} from 'react-router-dom'
 import {useAuth} from '../lib/auth'
 import {useUnit} from '../lib/units'
+import {useI18n} from '../lib/i18n'
 import {useTimers,liveSeconds,compactTime,duration} from '../lib/timers'
 import {useTasks} from '../lib/data'
 import {useTaskClocks,useBreakIntervals,clockSeconds,breakSeconds,exportRowsCsv} from '../lib/work'
@@ -13,7 +14,7 @@ const TIME_VIEW_KEY='taskms_time_view_v1'
 function readTimeView():ViewMode{try{const v=localStorage.getItem(TIME_VIEW_KEY);if(v==='cards'||v==='table')return v}catch{/*ignore*/}return 'table'}
 
 export default function TimeTracking(){
- const {profile}=useAuth(),{unit}=useUnit(),nav=useNavigate(),{data:timers=[],isLoading,error}=useTimers(),{data:tasks=[]}=useTasks(),{data:clocks=[]}=useTaskClocks(),{data:breaks=[]}=useBreakIntervals()
+ const {profile}=useAuth(),{unit}=useUnit(),{t:tr}=useI18n(),nav=useNavigate(),{data:timers=[],isLoading,error}=useTimers(),{data:tasks=[]}=useTasks(),{data:clocks=[]}=useTaskClocks(),{data:breaks=[]}=useBreakIntervals()
  const [now,setNow]=useState(Date.now()),[filter,setFilter]=useState('All'),[search,setSearch]=useState('')
  const [view,setViewState]=useState<ViewMode>(()=>readTimeView())
  const setView=(v:ViewMode)=>{setViewState(v);try{localStorage.setItem(TIME_VIEW_KEY,v)}catch{/*ignore*/}}
@@ -31,7 +32,7 @@ export default function TimeTracking(){
  }
 
  return <div className="fade-in">
-  <PageTitle title="Time Tracking" description="Live staff timers, active logged hours, breaks, and Admin SLA clocks." action={<button className="btn btn-secondary" onClick={csv}><Download size={16}/> Export CSV</button>}/>
+  <PageTitle title={tr('page.timeTitle')} description={tr('page.timeDesc')} action={<button className="btn btn-secondary" onClick={csv}><Download size={16}/> Export CSV</button>}/>
 
   <div className="stats-grid" style={{marginBottom:16}}>
    <Card className="stat-card"><div className="stat-icon stat-icon-4"><Timer size={18}/></div><div className="stat-value">{running}</div><b>Running</b><small>Active now</small></Card>

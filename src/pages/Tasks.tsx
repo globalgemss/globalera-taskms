@@ -11,6 +11,7 @@ import {TaskClockStrip} from '../components/TaskClockStrip'
 import {useTimers,compactTime,liveSeconds,timerKeys} from '../lib/timers'
 import {useAuth} from '../lib/auth'
 import {useUnit} from '../lib/units'
+import {useI18n} from '../lib/i18n'
 import {useTasks,useProfiles,useProjects,keys} from '../lib/data'
 import type {Task,Timeline,TaskNote,Followup} from '../lib/types'
 import {priorities,statuses,dateLabel,isOverdue,when} from '../lib/utils'
@@ -35,7 +36,7 @@ function taskToneClass(t:Task){
 
 const defaultTask=()=>({unit_id:'',title:'',description:'',project_id:'',priority:'Normal',assignees:[] as string[],due_date:'',start_date:'',due_time:'',supervisor_id:'',estimated_minutes:60})
 export default function Tasks(){
- const nav=useNavigate(),[params,setParams]=useSearchParams(),{profile}=useAuth(),{data:tasks=[],isLoading,error}=useTasks()
+ const nav=useNavigate(),[params,setParams]=useSearchParams(),{profile}=useAuth(),{t:tr}=useI18n(),{data:tasks=[],isLoading,error}=useTasks()
  const [q,setQ]=useState(''),[status,setStatus]=useState('All'),[priority,setPriority]=useState('All')
  const [view,setViewState]=useState<ViewMode>(()=>readView())
  const [sortKey,setSortKey]=useState<SortKey>('default'),[sortDir,setSortDir]=useState<'asc'|'desc'>('asc')
@@ -121,7 +122,7 @@ export default function Tasks(){
  }[preview.focus]):null
  const FocusIcon=focusMeta?.icon||Eye
 
- return <div className="fade-in"><PageTitle title="Task Management" description="Plan, assign, track and complete work in one place." action={profile?.role!=='staff'?<Btn onClick={()=>setCreateOpen(true)}><Plus size={17}/>New Task</Btn>:undefined}/>
+ return <div className="fade-in"><PageTitle title={tr('page.tasksTitle')} description={tr('page.tasksDesc')} action={profile?.role!=='staff'?<Btn onClick={()=>setCreateOpen(true)}><Plus size={17}/>{tr('dash.createTask')}</Btn>:undefined}/>
  <div className="task-summary"><Card><strong>{tasks.length}</strong><span>Total Tasks</span></Card><Card><strong>{tasks.filter(t=>t.status==='In Progress').length}</strong><span>In Progress</span></Card><Card><strong>{tasks.filter(isOverdue).length}</strong><span>Overdue</span></Card><Card><strong>{tasks.filter(t=>t.status==='Completed').length}</strong><span>Completed</span></Card></div>
  <Card className="list-panel">
   <div className="list-toolbar">

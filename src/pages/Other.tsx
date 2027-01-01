@@ -7,8 +7,10 @@ import { dateLabel, initials, when } from '../lib/utils'
 import { toast } from 'sonner'
 import { KeyRound, LockKeyhole, MessageSquare, Palette, ShieldCheck, Sparkles, Check, Grid2x2, Table2, History } from 'lucide-react'
 import { THEMES, useTheme } from '../lib/theme'
+import { useI18n } from '../lib/i18n'
 
 export function ActivityLog() {
+  const { t: tr } = useI18n()
   const [search, setSearch] = useState('')
   const [view, setView] = useState<'table' | 'cards'>(() => {
     try { const v = localStorage.getItem('taskms_audit_view_v1'); if (v === 'cards' || v === 'table') return v } catch { /* ignore */ }
@@ -26,7 +28,7 @@ export function ActivityLog() {
   const filtered = data.filter((x: any) => [x.action, x.entity_type, x.entity_id || ''].join(' ').toLowerCase().includes(search.toLowerCase()))
   return (
     <div className="fade-in">
-      <PageTitle title="Audit History" description="A traceable record of major system operations." />
+      <PageTitle title={tr('page.auditTitle')} description="A traceable record of major system operations." />
       <Card className="list-panel">
         <div className="list-toolbar">
           <SearchInput value={search} onChange={setSearch} placeholder="Search action, module, or reference ID…" />

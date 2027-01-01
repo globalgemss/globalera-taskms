@@ -5,6 +5,7 @@ import {useNavigate} from 'react-router-dom'
 import {toast} from 'sonner'
 import {useAuth} from '../lib/auth'
 import {useUnit} from '../lib/units'
+import {useI18n} from '../lib/i18n'
 import {useProjects,useTasks,keys} from '../lib/data'
 import {api} from '../lib/supabase'
 import type {Project} from '../lib/types'
@@ -26,7 +27,7 @@ function statusToneClass(status:string){
 }
 
 export default function Projects(){
- const{profile}=useAuth(),{unitId,units}=useUnit(),[newUnit,setNewUnit]=useState('')
+ const{profile}=useAuth(),{unitId,units}=useUnit(),{t}=useI18n(),[newUnit,setNewUnit]=useState('')
  const{data:projects=[]}=useProjects(),{data:tasks=[]}=useTasks()
  const[open,setOpen]=useState(false),[name,setName]=useState(''),[description,setDescription]=useState('')
  const[search,setSearch]=useState(''),[statusFilter,setStatusFilter]=useState('All'),[busy,setBusy]=useState(false)
@@ -83,7 +84,7 @@ export default function Projects(){
  }
 
  return <div className="fade-in">
-  <PageTitle title="Projects" description="Organize workspaces, milestones, and related tasks." action={profile?.role!=='staff'?<Btn onClick={()=>setOpen(true)}><Plus size={17}/>New Project</Btn>:undefined}/>
+  <PageTitle title={t('page.projectsTitle')} description={t('page.projectsDesc')} action={profile?.role!=='staff'?<Btn onClick={()=>setOpen(true)}><Plus size={17}/>{t('page.newProject')}</Btn>:undefined}/>
   <div className="task-summary">
    <Card><strong>{projects.length}</strong><span>Total Projects</span></Card>
    <Card><strong>{projects.filter(p=>p.status==='Active').length}</strong><span>Active</span></Card>

@@ -5,6 +5,7 @@ import {toast} from 'sonner'
 import {useQuery,useQueryClient} from '@tanstack/react-query'
 import {useProfiles,useDepartments,keys} from '../lib/data'
 import {useUnit} from '../lib/units'
+import {useI18n} from '../lib/i18n'
 import {api,supabase} from '../lib/supabase'
 import type {Profile} from '../lib/types'
 import {Badge,Btn,Card,Empty,Field,Loader,PageTitle,SearchInput,Select,Surface,TextInput,TextArea} from '../components/UI'
@@ -14,7 +15,7 @@ type UserForm={full_name:string,email:string,phone:string,alternate_phone:string
 const blank=():UserForm=>({full_name:'',email:'',phone:'',alternate_phone:'',address:'',joining_date:'',designation:'',role:'staff',department_id:'',manager_id:'',unit_id:'',unit_ids:[]})
 const isInternal=(email:string)=>email.endsWith('@example.invalid')
 export default function Users(){
- const {units,unitId}=useUnit()
+ const {units,unitId}=useUnit(),{t:tr}=useI18n()
  const {data:users=[],isLoading,error}=useProfiles()
  const {data:departments=[]}=useDepartments()
  const query=useQueryClient()
@@ -100,7 +101,7 @@ export default function Users(){
  function copy(value:string){void navigator.clipboard.writeText(value).then(()=>toast.success('Copied')).catch(()=>toast.error('Copy failed'))}
  function downloadQR(){const svg=document.getElementById('taskms-qr') as SVGSVGElement|null;if(!svg)return;const xml=new XMLSerializer().serializeToString(svg),blob=new Blob([xml],{type:'image/svg+xml'}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=`taskms-${qrCode}.svg`;a.click();URL.revokeObjectURL(url)}
  return <div className="fade-in">
-  <PageTitle title="Team & Users" description="Invite your team, manage profiles, secure access links and task assignments." action={<Btn onClick={openAdd}><Plus size={17}/> Add User</Btn>}/>
+  <PageTitle title={tr('page.usersTitle')} description={tr('page.usersDesc')} action={<Btn onClick={openAdd}><Plus size={17}/> Add User</Btn>}/>
   <div className="team-onboard"><div className="team-onboard-symbol"><UsersRound size={27}/></div><div><h3>Manage your entire team here</h3><p>Add Staff without an email address, issue a personal QR + PIN, and assign their first task. Admin and Manager accounts use email and password.</p></div><Btn variant="secondary" onClick={openAdd}><Plus size={16}/> Add team member</Btn></div>
   <div className="task-summary"><Card><strong>{users.length}</strong><span>Total Users</span></Card><Card><strong>{users.filter(u=>u.status==='Active').length}</strong><span>Active Users</span></Card><Card><strong>{users.filter(u=>u.role==='manager').length}</strong><span>Managers</span></Card><Card><strong>{users.filter(u=>u.role==='staff').length}</strong><span>Staff Members</span></Card></div>
   <Card className="list-panel"><div className="list-toolbar"><SearchInput value={search} onChange={setSearch} placeholder="Search name, ID, phone or role…"/><Select aria-label="User role filter" value={role} onChange={e=>setRole(e.target.value)}><option value="All">All Roles</option><option value="admin">Admin</option><option value="manager">Manager</option><option value="staff">Staff</option></Select><Select aria-label="User status filter" value={status} onChange={e=>setStatus(e.target.value)}><option value="All">All Status</option><option value="Active">Active</option><option value="Inactive">Inactive</option><option value="Suspended">Suspended</option></Select><div className="view-switch" role="tablist" aria-label="User view mode"><button type="button" role="tab" aria-selected={view==='cards'} className={view==='cards'?'active':''} onClick={()=>setView('cards')}><LayoutGrid size={14}/><span>Cards</span></button><button type="button" role="tab" aria-selected={view==='table'} className={view==='table'?'active':''} onClick={()=>setView('table')}><LayoutList size={14}/><span>Table</span></button></div></div>

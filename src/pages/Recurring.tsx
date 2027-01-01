@@ -4,6 +4,7 @@ import {Repeat2,Plus,Play,CalendarClock,Grid2x2,Table2,Pause,Building2} from 'lu
 import {toast} from 'sonner'
 import {api,supabase} from '../lib/supabase'
 import {useUnit} from '../lib/units'
+import {useI18n} from '../lib/i18n'
 import {useProfiles,keys} from '../lib/data'
 import {Badge,Btn,Card,Empty,Field,PageTitle,SearchInput,Select,Surface,TextArea,TextInput} from '../components/UI'
 
@@ -12,7 +13,7 @@ const VIEW_KEY='taskms_recurring_view_v1'
 function readView():ViewMode{try{const v=localStorage.getItem(VIEW_KEY);if(v==='cards'||v==='table')return v}catch{/*ignore*/}return 'cards'}
 
 export default function Recurring(){
- const {units,unitId}=useUnit(),{data:users=[]}=useProfiles(),query=useQueryClient()
+ const {units,unitId}=useUnit(),{t:tr}=useI18n(),{data:users=[]}=useProfiles(),query=useQueryClient()
  const [open,setOpen]=useState(false),[busy,setBusy]=useState(false)
  const [search,setSearch]=useState(''),[view,setViewState]=useState<ViewMode>(()=>readView())
  const [form,setForm]=useState({unit_id:'',title:'',description:'',priority:'Normal',frequency:'Weekly',next_run:'',assignee_id:'',holiday_behavior:'Next Working Day'})
@@ -26,7 +27,7 @@ export default function Recurring(){
  async function run(){if(!window.confirm('Generate pending recurring tasks now?'))return;setBusy(true);try{const r=await api<{created:number}>('run_recurring_rules');toast.success(`${r.created} tasks generated`);query.invalidateQueries({queryKey:['recurring']});query.invalidateQueries({queryKey:keys.tasks})}catch(e){toast.error((e as Error).message)}finally{setBusy(false)}}
 
  return <div className="fade-in">
-  <PageTitle title="Automation & Recurring" description="Daily, weekly or monthly work templates. Generate scheduled tasks safely anytime." action={<div className="page-action"><Btn variant="secondary" disabled={busy} onClick={()=>void run()}><Play size={16}/> Run Due Now</Btn><Btn onClick={()=>setOpen(true)}><Plus size={16}/> New Rule</Btn></div>}/>
+  <PageTitle title={tr('page.recurringTitle')} description="Daily, weekly or monthly work templates. Generate scheduled tasks safely anytime." action={<div className="page-action"><Btn variant="secondary" disabled={busy} onClick={()=>void run()}><Play size={16}/> Run Due Now</Btn><Btn onClick={()=>setOpen(true)}><Plus size={16}/> New Rule</Btn></div>}/>
   <div className="task-summary">
    <Card><strong>{rules.length}</strong><span>Total Rules</span></Card>
    <Card><strong>{rules.filter((r:any)=>r.active).length}</strong><span>Active</span></Card>

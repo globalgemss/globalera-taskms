@@ -4,6 +4,7 @@ import {Download,BarChart3,CheckCircle2,AlertTriangle,Timer,ArrowRight,Sparkles,
 import {toast} from 'sonner'
 import {api} from '../lib/supabase'
 import {useTasks,useProfiles} from '../lib/data'
+import {useI18n} from '../lib/i18n'
 import {useWorkPlans,useWorkPlanItems,useTaskClocks,useBreakIntervals,clockSeconds,breakSeconds,exportRowsCsv} from '../lib/work'
 import {compactTime,duration,liveSeconds,useTimers} from '../lib/timers'
 import {Badge,Btn,Card,PageTitle,Select} from '../components/UI'
@@ -14,7 +15,7 @@ type ReportTab='overview'|'workload'|'outcomes'|'ai'
 type WorkloadView='table'|'cards'
 
 export default function Reports(){
- const nav=useNavigate()
+ const nav=useNavigate(),{t:tr}=useI18n()
  const {data:plans=[]}=useWorkPlans(),{data:planItems=[]}=useWorkPlanItems(),{data:clocks=[]}=useTaskClocks(),{data:breaks=[]}=useBreakIntervals()
  const {data:timers=[]}=useTimers(),{data:tasks=[]}=useTasks(),{data:users=[]}=useProfiles()
  const [filter,setFilter]=useState('All Time')
@@ -67,8 +68,8 @@ export default function Reports(){
 
  return <div className="fade-in">
   <PageTitle
-   title="Reports & Analytics"
-   description="Tab-organized progress, workload, task outcomes, and AI insights."
+   title={tr('page.reportsTitle')}
+   description={tr('page.reportsDesc')}
    action={
     <div className="page-action">
      <Select aria-label="Reporting period" value={filter} onChange={e=>setFilter(e.target.value)}>

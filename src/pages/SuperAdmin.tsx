@@ -112,11 +112,12 @@ export default function SuperAdmin() {
           <div className="responsive-table">
             <table>
               <thead>
-                <tr><th>Company</th><th>Plan</th><th>Users</th><th>Tasks</th><th>SMS (Month)</th><th>Status</th><th>Action</th></tr>
+                <tr><th className="th-sn">SN</th><th>Company</th><th>Plan</th><th>Users</th><th>Tasks</th><th>SMS (Month)</th><th>Status</th><th>Action</th></tr>
               </thead>
               <tbody>
-                {orgs.map((o) => (
-                  <tr key={o.id}>
+                {orgs.map((o, idx) => (
+                  <tr key={o.id} className="click-row">
+                    <td className="td-sn">{idx + 1}</td>
                     <td><strong>{o.name}</strong><small>{o.code}</small></td>
                     <td><Badge value={o.plan}>{o.plan}</Badge></td>
                     <td>{o.user_count} / {o.max_users}</td>

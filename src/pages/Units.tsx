@@ -4,6 +4,7 @@ import {Building2,Plus,Users as People,Grid2x2,Table2,ArrowUpRight} from 'lucide
 import {toast} from 'sonner'
 import {api,supabase} from '../lib/supabase'
 import {useUnit} from '../lib/units'
+import {useI18n} from '../lib/i18n'
 import {Badge,Btn,Card,Empty,Field,PageTitle,SearchInput,Select,Surface,TextArea,TextInput} from '../components/UI'
 import {keys} from '../lib/data'
 
@@ -13,7 +14,7 @@ const VIEW_KEY='taskms_units_view_v1'
 function readView():ViewMode{try{const v=localStorage.getItem(VIEW_KEY);if(v==='cards'||v==='table')return v}catch{/*ignore*/}return 'cards'}
 
 export default function Units(){
- const {units,setUnitId}=useUnit(),query=useQueryClient()
+ const {units,setUnitId}=useUnit(),{t:tr}=useI18n(),query=useQueryClient()
  const {data:people=[]}=useQuery({queryKey:['all-profiles'],queryFn:async()=>{const {data,error}=await supabase.from('profiles').select('id,full_name,user_code').order('full_name');if(error)throw error;return data||[]}})
  const {data:members=[]}=useQuery({queryKey:['all_unit_memberships'],queryFn:async()=>{const{data,error}=await supabase.from('unit_memberships').select('unit_id,user_id,role,status');if(error)throw error;return(data||[]) as Membership[]}})
  const [open,setOpen]=useState(false),[assign,setAssign]=useState(false),[busy,setBusy]=useState(false)
@@ -30,7 +31,7 @@ export default function Units(){
  async function updateMember(m:Membership,status:string){setSelected(m.unit_id);setPerson(m.user_id);setRole(m.role);setBusy(true);try{await api('set_unit_member',{unit_id:m.unit_id,user_id:m.user_id,role:m.role,status});toast.success('Access updated');await query.invalidateQueries({queryKey:['all_unit_memberships']})}catch(e){toast.error((e as Error).message)}finally{setBusy(false)}}
 
  return <div className="fade-in">
-  <PageTitle title="Workspaces" description="Create separate workspaces (branches or business lines) inside your company. Projects and tasks live inside each workspace." action={<Btn onClick={()=>setOpen(true)}><Plus size={16}/>New Workspace</Btn>}/>
+  <PageTitle title={tr('page.unitsTitle')} description="Create separate workspaces (branches or business lines) inside your company. Projects and tasks live inside each workspace." action={<Btn onClick={()=>setOpen(true)}><Plus size={16}/>New Workspace</Btn>}/>
   <div className="task-summary">
    <Card><strong>{units.length}</strong><span>Total Workspaces</span></Card>
    <Card><strong>{units.filter(u=>u.status==='Active').length}</strong><span>Active</span></Card>

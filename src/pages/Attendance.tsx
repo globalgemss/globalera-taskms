@@ -4,6 +4,7 @@ import { CalendarOff, CheckCircle2, Clock3, Fingerprint, Grid2x2, LogIn, LogOut,
 import { toast } from 'sonner'
 import { useAuth } from '../lib/auth'
 import { useUnit } from '../lib/units'
+import { useI18n } from '../lib/i18n'
 import { api, supabase } from '../lib/supabase'
 import { initials, todayNP, when } from '../lib/utils'
 import { adToBs } from '../lib/nepaliDate'
@@ -30,6 +31,7 @@ function fmtMins(m: number) { return m ? `${Math.floor(m / 60)}h ${m % 60}m` : '
 export default function Attendance() {
   const { profile } = useAuth()
   const { unitId, units } = useUnit()
+  const { t } = useI18n()
   const qc = useQueryClient()
   const today = todayNP()
   const bsToday = adToBs(today)?.formatted
@@ -127,8 +129,8 @@ export default function Attendance() {
   return (
     <div className="fade-in">
       <PageTitle
-        title="Attendance & Leave"
-        description={`Daily check-in/out and leave approvals${bsToday ? ` · ${today} (${bsToday})` : ''}`}
+        title={t('page.attendanceTitle')}
+        description={`${t('page.attendanceDesc')}${bsToday ? ` · ${today} (${bsToday})` : ''}`}
       />
 
       {/* KPI Summary Strip */}

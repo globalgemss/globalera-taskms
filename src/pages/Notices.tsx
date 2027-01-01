@@ -4,6 +4,7 @@ import {useQueryClient} from '@tanstack/react-query'
 import {toast} from 'sonner'
 import {useAuth} from '../lib/auth'
 import {useUnit} from '../lib/units'
+import {useI18n} from '../lib/i18n'
 import {useDepartments,useNotices,useProfiles,useProjects,keys} from '../lib/data'
 import {api} from '../lib/supabase'
 import {Badge,Btn,Card,Empty,Field,Loader,PageTitle,SearchInput,Select,Surface,TextArea,TextInput} from '../components/UI'
@@ -30,7 +31,7 @@ const STYLE_LABELS:Record<DisplayStyle,string>={
 }
 
 export default function Notices(){
- const{profile}=useAuth(),{unitId,units}=useUnit(),{data:notices=[],isLoading}=useNotices(),{data:users=[]}=useProfiles(),{data:departments=[]}=useDepartments(),{data:projects=[]}=useProjects(),query=useQueryClient()
+ const{profile}=useAuth(),{unitId,units}=useUnit(),{t}=useI18n(),{data:notices=[],isLoading}=useNotices(),{data:users=[]}=useProfiles(),{data:departments=[]}=useDepartments(),{data:projects=[]}=useProjects(),query=useQueryClient()
  const[open,setOpen]=useState(false),[busy,setBusy]=useState(false),[search,setSearch]=useState(''),[view,setView]=useState<ViewMode>('cards'),[filter,setFilter]=useState<FilterMode>('all')
  const[preview,setPreview]=useState<{notice:any;focus:NoticeFocus}|null>(null)
  const[aiTopic,setAiTopic]=useState(''),[aiBusy,setAiBusy]=useState(false)
@@ -76,9 +77,9 @@ export default function Notices(){
 
  return <div className="fade-in">
   <PageTitle
-   title="Notice Center"
-   description="Create live-preview announcements with custom colors, scrolling banners, targeting & schedules."
-   action={profile?.role!=='staff'?<Btn onClick={()=>{setForm(f=>({...f,unit_id:unitId||units[0]?.id||''}));setOpen(true)}}><Plus size={17}/>New Notice</Btn>:undefined}
+   title={t('page.noticesTitle')}
+   description={t('page.noticesDesc')}
+   action={profile?.role!=='staff'?<Btn onClick={()=>{setForm(f=>({...f,unit_id:unitId||units[0]?.id||''}));setOpen(true)}}><Plus size={17}/>{t('page.newNotice')}</Btn>:undefined}
   />
 
   <div className="task-summary">

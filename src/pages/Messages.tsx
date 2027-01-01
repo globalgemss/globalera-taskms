@@ -19,6 +19,7 @@ import {
 } from 'lucide-react'
 import { useAuth } from '../lib/auth'
 import { useUnit } from '../lib/units'
+import { useI18n } from '../lib/i18n'
 import { useProfiles, useProjects, useTasks } from '../lib/data'
 import { supabase } from '../lib/supabase'
 import { initials, isOverdue } from '../lib/utils'
@@ -45,6 +46,7 @@ export default function Messages() {
   const nav = useNavigate()
   const { profile } = useAuth()
   const { units, unitId } = useUnit()
+  const { t: tr } = useI18n()
   const { data: projects = [] } = useProjects()
   const { data: tasks = [] } = useTasks()
   const { data: profiles = [] } = useProfiles()
@@ -164,8 +166,8 @@ export default function Messages() {
   return (
     <div className="fade-in v32-page">
       <PageTitle
-        title="Team Messages"
-        description="Contacts on the left, live messaging & files in the center, workflow context on the right."
+        title={tr('page.messagesTitle')}
+        description={tr('page.messagesDesc')}
         action={
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <Btn variant="secondary" type="button" onClick={() => setShowContext((s) => !s)}>
