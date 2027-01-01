@@ -1,7 +1,7 @@
 import {useMemo,useState,useEffect} from 'react'
 import {useNavigate,useParams,useSearchParams} from 'react-router-dom'
 import {useQuery,useQueryClient} from '@tanstack/react-query'
-import {CalendarClock,CheckCircle2,ChevronRight,Clock3,Filter,MessageSquare,Plus,Send,UserRound,RotateCcw,ArrowLeft,UserPlus,AlertTriangle,ListTodo,Flag,Milestone,Timer,LayoutGrid,Table2,Grid2x2,Eye,FolderKanban,FileText,ArrowUpDown,X,Play,Pause,BookmarkPlus,Archive} from 'lucide-react'
+import {CalendarClock,CheckCircle2,ChevronRight,ChevronDown,Check,List,Clock3,Filter,MessageSquare,Plus,Send,UserRound,RotateCcw,ArrowLeft,UserPlus,AlertTriangle,ListTodo,Flag,Milestone,Timer,LayoutGrid,Table2,Grid2x2,Eye,FolderKanban,FileText,ArrowUpDown,X,Play,Pause,BookmarkPlus,Archive} from 'lucide-react'
 import {toast} from 'sonner'
 import {api,supabase,uploadEvidenceFile} from '../lib/supabase'
 import {TimerPanel} from '../components/TimerPanel'
@@ -18,12 +18,12 @@ import type {Task,TaskLabel,TaskTemplate,Timeline,TaskNote,Followup} from '../li
 import {priorities,statuses,dateLabel,isOverdue,when} from '../lib/utils'
 import {Badge,Btn,Card,Field,Loader,PageTitle,SearchInput,Select,Surface,TextInput,TextArea,Empty} from '../components/UI'
 
-type ViewMode='board'|'table'|'cards'
+type ViewMode='board'|'table'|'cards'|'list'
 type PreviewFocus='overview'|'project'|'assignee'|'due'|'time'|'desc'|'priority'
 type SortKey='default'|'due_date'|'priority'|'status'|'progress'
 const VIEW_KEY='taskms_tasks_view_v1'
 const priorityRank:Record<string,number>={Urgent:4,High:3,Normal:2,Low:1}
-function readView():ViewMode{try{const v=localStorage.getItem(VIEW_KEY);if(v==='board'||v==='table'||v==='cards')return v}catch{/*ignore*/}return 'table'}
+function readView():ViewMode{try{const v=localStorage.getItem(VIEW_KEY);if(v==='board'||v==='table'||v==='cards'||v==='list')return v}catch{/*ignore*/}return 'table'}
 function taskAssigneeText(t:Task){const names=(t.task_assignees||[]).map(a=>a.profiles?.full_name).filter(Boolean) as string[];return names.length?names.join(', '):'Unassigned'}
 function taskInitial(name?:string){return (name||'?').trim().slice(0,1).toUpperCase()}
 
@@ -51,7 +51,19 @@ export default function Tasks(){
  const [sortKey,setSortKey]=useState<SortKey>('default'),[sortDir,setSortDir]=useState<'asc'|'desc'>('asc')
  const [preview,setPreview]=useState<{task:Task;focus:PreviewFocus}|null>(null)
  const [trelloTaskId,setTrelloTaskId]=useState<string|null>(null)
+ const [collapsedGroups,setCollapsedGroups]=useState<Record<string,boolean>>({})
  const trelloTask=trelloTaskId?tasks.find(x=>x.id===trelloTaskId)||null:null
+ async function quickToggleComplete(t:Task){
+  const isStaff=profile?.role==='staff'
+  const isSelf=isSelfTaskFor(t,profile?.id)
+  if(isStaff&&!isSelf){setTrelloTaskId(t.id);return}
+  const next=t.status==='Completed'?'In Progress':'Completed'
+  try{
+   await api('change_status',{task_id:t.id,status:next})
+   toast.success(next==='Completed'?'Completed!':'Reopened')
+   await Promise.all([queryClient.invalidateQueries({queryKey:keys.tasks}),queryClient.invalidateQueries({queryKey:timerKeys.all})])
+  }catch(e){toast.error((e as Error).message)}
+ }
  const [createOpen,setCreateOpen]=useState(false),[moving,setMoving]=useState(false),[timerBusyId,setTimerBusyId]=useState<string|null>(null),{unitId}=useUnit(),{data:timers=[]}=useTimers(),queryClient=useQueryClient()
  const hasRunningTimer=timers.some(z=>z.state==='running')
  const [now,setNow]=useState(()=>Date.now())
@@ -256,9 +268,43 @@ export default function Tasks(){
     <button type="button" role="tab" aria-selected={view==='board'} className={view==='board'?'active':''} onClick={()=>setView('board')}><LayoutGrid size={14}/><span>Board</span></button>
     <button type="button" role="tab" aria-selected={view==='table'} className={view==='table'?'active':''} onClick={()=>setView('table')}><Table2 size={14}/><span>Table</span></button>
     <button type="button" role="tab" aria-selected={view==='cards'} className={view==='cards'?'active':''} onClick={()=>setView('cards')}><Grid2x2 size={14}/><span>Cards</span></button>
+    <button type="button" role="tab" aria-selected={view==='list'} className={view==='list'?'active':''} onClick={()=>setView('list')}><List size={14}/><span>List</span></button>
    </div>
   </div>
-  {isLoading?<Loader/>:error?<div className="error-box">{(error as Error).message}</div>:!list.length?<Empty title="No matching tasks" description="Try changing the filters or create a task."/>:view==='board'?(
+  {isLoading?<Loader/>:error?<div className="error-box">{(error as Error).message}</div>:!list.length?<Empty title="No matching tasks" description="Try changing the filters or create a task."/>:view==='list'?(
+   <div className="tlist-wrap">
+    {(['In Progress','Assigned','Review','Waiting','On Hold','Completed','Cancelled'] as const).map(grp=>{
+     const items=list.filter(t=>t.status===grp)
+     if(!items.length)return null
+     const collapsed=Boolean(collapsedGroups[grp])
+     return <div key={grp} className="tlist-group">
+      <button type="button" className="tlist-group-head" onClick={()=>setCollapsedGroups(c=>({...c,[grp]:!c[grp]}))}>
+       <span style={{display:'inline-flex',alignItems:'center',gap:6}}>{collapsed?<ChevronRight size={14}/>:<ChevronDown size={14}/>}{grp}</span>
+       <Badge value={grp}>{items.length}</Badge>
+      </button>
+      {!collapsed&&items.map(t=>{
+       const done=t.status==='Completed'
+       const overdue=isOverdue(t)
+       const labels=parseTaskLabels(t.labels_json)
+       const firstA=t.task_assignees?.[0]?.profiles?.full_name
+       return <div key={t.id} className="tlist-row">
+        <button type="button" className={`tlist-circle ${done?'done':''}`} aria-label={done?'Reopen task':'Complete task'} onClick={()=>void quickToggleComplete(t)}>{done?<Check size={11} strokeWidth={3}/>:null}</button>
+        <span className="tlist-no">{t.task_no}</span>
+        <button type="button" className={`tlist-title ${done?'done':''}`} onClick={()=>setTrelloTaskId(t.id)} title={t.title}>{t.title}</button>
+        <div className="tlist-meta">
+         {isSelfTaskFor(t,profile?.id)?<span className="tcard-self-chip">Self</span>:null}
+         {labels.slice(0,2).map(l=><span key={l.name} className="tcard-lbl-chip" style={{background:l.color}}>{l.name}</span>)}
+         {firstA?<b className="assignee-chip-dot" title={taskAssigneeText(t)}>{taskInitial(firstA)}</b>:null}
+         {renderInlineTimer(t)}
+         <span className={`tlist-due ${overdue?'due-overdue':''}`}>{t.due_date?dateLabel(t.due_date):'—'}</span>
+         <Badge value={t.priority}/>
+        </div>
+       </div>
+      })}
+     </div>
+    })}
+   </div>
+  ):view==='board'?(
    <SmartKanbanBoard tasks={list} timers={timers} role={profile?.role||'staff'} userId={profile?.id} disabled={moving} onOpen={t=>nav(`/tasks/${t.id}`)} onMove={(t,col)=>void dropTask(t,col)} onPreview={(t,focus)=>setPreview({task:t,focus:focus||'overview'})}/>
   ):view==='table'?(
    <div className="responsive-table">
