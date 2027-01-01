@@ -1,6 +1,8 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { CalendarOff, CheckCircle2, Clock3, Fingerprint, Grid2x2, LogIn, LogOut, Table2, XCircle, CalendarDays, Users } from 'lucide-react'
+import { QRCodeSVG } from 'qrcode.react'
+import { CalendarOff, CheckCircle2, Clock3, Fingerprint, Grid2x2, LogIn, LogOut, Table2, XCircle, CalendarDays, Users, MapPin, Wifi, ShieldCheck, Printer, Copy } from 'lucide-react'
 import { toast } from 'sonner'
 import { useAuth } from '../lib/auth'
 import { useUnit } from '../lib/units'
@@ -13,8 +15,12 @@ import { Badge, Btn, Card, Empty, Field, PageTitle, SearchInput, Select, TableSk
 type AttendanceRow = {
   id: string; unit_id: string; user_id: string; work_date: string
   check_in_at: string; check_out_at: string | null; worked_minutes: number
-  status: string; notes: string | null
+  status: string; notes: string | null; check_in_ip?: string | null; distance_m?: number | null
   profiles?: { full_name: string; user_code: string } | null
+}
+type AttSecurity = {
+  office_lat: number | null; office_lng: number | null; office_radius_m: number
+  office_ip_allowlist: string; attendance_mode: 'open' | 'gps' | 'ip' | 'both' | 'either'
 }
 type LeaveRow = {
   id: string; unit_id: string; user_id: string; leave_type: string
@@ -38,10 +44,12 @@ export default function Attendance() {
   const canManage = profile?.role === 'admin' || profile?.role === 'manager'
   const activeUnitId = unitId || profile?.unit_memberships?.[0]?.unit_id || units[0]?.id || ''
 
+  const [searchParams, setSearchParams] = useSearchParams()
   const [busy, setBusy] = useState(false)
   const [search, setSearch] = useState('')
-  const [sectionTab, setSectionTab] = useState<'attendance' | 'leaves'>('attendance')
+  const [sectionTab, setSectionTab] = useState<'attendance' | 'leaves' | 'security'>('attendance')
   const [attView, setAttViewState] = useState<ViewMode>(() => readAttView())
+  const [secForm, setSecForm] = useState<AttSecurity>({ office_lat: null, office_lng: null, office_radius_m: 120, office_ip_allowlist: '', attendance_mode: 'open' })
   const [leaveType, setLeaveType] = useState('Casual')
   const [startDate, setStartDate] = useState(today)
   const [endDate, setEndDate] = useState(today)
@@ -71,6 +79,23 @@ export default function Attendance() {
     },
   })
 
+  const { data: secData } = useQuery({
+    queryKey: ['attendance_security'],
+    queryFn: () => api<{ security: AttSecurity; current_ip: string }>('get_attendance_security'),
+    enabled: Boolean(profile),
+  })
+
+  useEffect(() => {
+    if (secData?.security) setSecForm(secData.security)
+  }, [secData?.security])
+
+  useEffect(() => {
+    if (searchParams.get('qr_checkin') === '1') {
+      toast.info('Office QR scanned! Tap "Check In" below to verify GPS / Office Wi-Fi.')
+      setSearchParams({}, { replace: true })
+    }
+  }, [searchParams, setSearchParams])
+
   const myToday = attendance.find((a) => a.user_id === profile?.id && a.work_date === today)
   const presentToday = attendance.filter((a) => a.work_date === today).length
   const pendingLeaves = leaves.filter((l) => l.status === 'Pending').length
@@ -78,6 +103,8 @@ export default function Attendance() {
     () => attendance.filter((a) => [a.profiles?.full_name || '', a.profiles?.user_code || '', a.work_date].join(' ').toLowerCase().includes(search.toLowerCase())),
     [attendance, search],
   )
+  const qrCheckinUrl = `${window.location.origin}/attendance?qr_checkin=1`
+  const attMode = secData?.security?.attendance_mode || 'open'
 
   async function refresh() {
     await Promise.all([
@@ -86,14 +113,49 @@ export default function Attendance() {
     ])
   }
 
+  function getGps(): Promise<{ lat: number; lng: number } | null> {
+    return new Promise((resolve) => {
+      if (!navigator.geolocation) { resolve(null); return }
+      navigator.geolocation.getCurrentPosition(
+        (pos) => resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude }),
+        () => resolve(null),
+        { enableHighAccuracy: true, timeout: 8000 },
+      )
+    })
+  }
+
   async function checkIn() {
     if (!activeUnitId) { toast.error('Select a workspace first'); return }
     setBusy(true)
     try {
-      await api('clock_in', { unit_id: activeUnitId })
-      toast.success('Checked in successfully')
+      const needsGps = attMode === 'gps' || attMode === 'both' || attMode === 'either'
+      const coords = needsGps ? await getGps() : await getGps()
+      const res = await api<{ attendance?: { distance_m?: number | null } }>('clock_in', {
+        unit_id: activeUnitId,
+        lat: coords?.lat ?? null,
+        lng: coords?.lng ?? null,
+      })
+      const dm = res.attendance?.distance_m
+      toast.success(dm !== null && dm !== undefined ? `Checked in verified (${dm}m from office)` : 'Checked in successfully')
       await refresh()
     } catch (e) { toast.error((e as Error).message) } finally { setBusy(false) }
+  }
+
+  async function captureOfficeLocation() {
+    const coords = await getGps()
+    if (!coords) { toast.error('Could not read GPS location. Please allow browser location access.'); return }
+    setSecForm((s) => ({ ...s, office_lat: Number(coords.lat.toFixed(6)), office_lng: Number(coords.lng.toFixed(6)) }))
+    toast.success('Office GPS coordinates captured! Click Save Settings to apply.')
+  }
+
+  async function saveSecurity(e: React.FormEvent) {
+    e.preventDefault()
+    setBusy(true)
+    try {
+      await api('save_attendance_security', secForm)
+      toast.success('Attendance security settings saved')
+      await qc.invalidateQueries({ queryKey: ['attendance_security'] })
+    } catch (ex) { toast.error((ex as Error).message) } finally { setBusy(false) }
   }
 
   async function checkOut() {
@@ -200,6 +262,20 @@ export default function Attendance() {
           <span>Leave Requests</span>
           <Badge value={pendingLeaves > 0 ? 'Pending' : 'Completed'}>{leaves.length}</Badge>
         </button>
+        {profile?.role === 'admin' && (
+          <button
+            type="button"
+            role="tab"
+            aria-selected={sectionTab === 'security'}
+            className={`section-tab ${sectionTab === 'security' ? 'section-tab-active' : ''}`}
+            style={{ border: 0, cursor: 'pointer', background: sectionTab === 'security' ? undefined : 'transparent' }}
+            onClick={() => setSectionTab('security')}
+          >
+            <ShieldCheck size={15} />
+            <span>Office QR & Security</span>
+            <Badge value={attMode === 'open' ? 'Slate' : 'Completed'}>{attMode.toUpperCase()}</Badge>
+          </button>
+        )}
       </div>
 
       {sectionTab === 'attendance' ? (
@@ -319,6 +395,85 @@ export default function Attendance() {
             </div>
           ) : <Empty title="No leave requests" description="Submitted leave requests will appear here." />}
         </Card>
+      )}
+
+      {sectionTab === 'security' && profile?.role === 'admin' && (
+        <div className="dashboard-columns">
+          <Card className="list-panel">
+            <div className="section-title" style={{ marginBottom: 14 }}>
+              <div>
+                <h3><ShieldCheck size={18} style={{ verticalAlign: 'middle', marginRight: 6 }} />GPS Geofence & Office Wi-Fi Lock</h3>
+                <p>Prevent fake check-ins from outside the office (even with a photo of the QR code)</p>
+              </div>
+              <Badge value={secForm.attendance_mode === 'open' ? 'Slate' : 'Completed'}>{secForm.attendance_mode.toUpperCase()}</Badge>
+            </div>
+            <form className="form-stack" onSubmit={saveSecurity}>
+              <Field label="Verification Mode">
+                <Select value={secForm.attendance_mode} onChange={(e) => setSecForm((s) => ({ ...s, attendance_mode: e.target.value as AttSecurity['attendance_mode'] }))}>
+                  <option value="open">Open (No GPS / IP restriction)</option>
+                  <option value="either">Either GPS OR Office Wi-Fi (Recommended)</option>
+                  <option value="gps">GPS Geofence Only</option>
+                  <option value="ip">Office Wi-Fi IP Only</option>
+                  <option value="both">Both GPS AND Office Wi-Fi (Strictest)</option>
+                </Select>
+              </Field>
+              <div className="form-grid">
+                <Field label="Office Latitude">
+                  <TextInput type="number" step="any" placeholder="e.g. 27.7215" value={secForm.office_lat ?? ''} onChange={(e) => setSecForm((s) => ({ ...s, office_lat: e.target.value ? Number(e.target.value) : null }))} />
+                </Field>
+                <Field label="Office Longitude">
+                  <TextInput type="number" step="any" placeholder="e.g. 85.3746" value={secForm.office_lng ?? ''} onChange={(e) => setSecForm((s) => ({ ...s, office_lng: e.target.value ? Number(e.target.value) : null }))} />
+                </Field>
+              </div>
+              <div className="action-grid">
+                <Btn type="button" variant="secondary" onClick={() => void captureOfficeLocation()}><MapPin size={15} /> Use Current Office Location</Btn>
+                <Field label="Allowed Radius (meters)">
+                  <TextInput type="number" min={20} max={5000} value={secForm.office_radius_m} onChange={(e) => setSecForm((s) => ({ ...s, office_radius_m: Number(e.target.value) || 120 }))} />
+                </Field>
+              </div>
+              <Field label="Office Wi-Fi Public IP(s)" hint={`Your current detected IP: ${secData?.current_ip || 'detecting…'}`}>
+                <TextInput placeholder="Comma-separated IPs (e.g. 27.34.x.x)" value={secForm.office_ip_allowlist} onChange={(e) => setSecForm((s) => ({ ...s, office_ip_allowlist: e.target.value }))} />
+              </Field>
+              <div className="action-grid">
+                <Btn type="button" variant="secondary" disabled={!secData?.current_ip} onClick={() => {
+                  const ip = secData?.current_ip
+                  if (!ip) return
+                  setSecForm((s) => {
+                    const list = s.office_ip_allowlist.split(/[,\s]+/).filter(Boolean)
+                    if (!list.includes(ip)) list.push(ip)
+                    return { ...s, office_ip_allowlist: list.join(', ') }
+                  })
+                  toast.success(`Added Office IP: ${ip}`)
+                }}>
+                  <Wifi size={15} /> Add Current Wi-Fi IP
+                </Btn>
+                <Btn type="submit" loading={busy}><CheckCircle2 size={15} /> Save Security Settings</Btn>
+              </div>
+            </form>
+          </Card>
+
+          <Card className="list-panel" style={{ textAlign: 'center' }}>
+            <div className="section-title" style={{ textAlign: 'left', marginBottom: 12 }}>
+              <div>
+                <h3>Static Office Reception QR</h3>
+                <p>Print & stick at reception — protected by GPS + Wi-Fi IP Lock</p>
+              </div>
+            </div>
+            <div className="qr-print-area">
+              <b>GLOBAL ERA TASKMS</b>
+              <h3>Attendance Check-In</h3>
+              <p>Scan with mobile to record attendance</p>
+              <div className="qr-image">
+                <QRCodeSVG value={qrCheckinUrl} size={200} marginSize={2} />
+              </div>
+              <small>Verified by Office GPS & Wi-Fi IP</small>
+            </div>
+            <div className="qr-actions">
+              <Btn variant="secondary" onClick={() => { navigator.clipboard.writeText(qrCheckinUrl); toast.success('QR Check-In link copied') }}><Copy size={15} /> Copy Link</Btn>
+              <Btn variant="secondary" onClick={() => window.print()}><Printer size={15} /> Print QR</Btn>
+            </div>
+          </Card>
+        </div>
       )}
     </div>
   )

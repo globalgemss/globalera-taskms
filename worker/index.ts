@@ -1605,17 +1605,92 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       await addAudit(env, myId, 'PASSWORD_RESET', 'profile', uid)
       return json({ temporary_password: tempPassword }, 200, req)
     }
+    case 'get_attendance_security': {
+      const orgId = profile.org_id || 'org-global-era'
+      const org = await env.DB.prepare(
+        'SELECT office_lat, office_lng, office_radius_m, office_ip_allowlist, attendance_mode FROM taskms_organizations WHERE id=?'
+      ).bind(orgId).first<{ office_lat: number | null; office_lng: number | null; office_radius_m: number | null; office_ip_allowlist: string | null; attendance_mode: string | null }>()
+      const currentIp = req.headers.get('CF-Connecting-IP') || ''
+      return json({
+        security: {
+          office_lat: org?.office_lat ?? null,
+          office_lng: org?.office_lng ?? null,
+          office_radius_m: org?.office_radius_m ?? 120,
+          office_ip_allowlist: org?.office_ip_allowlist ?? '',
+          attendance_mode: org?.attendance_mode || 'open',
+        },
+        current_ip: currentIp,
+      }, 200, req)
+    }
+    case 'save_attendance_security': {
+      adminOnly()
+      const orgId = profile.org_id || 'org-global-era'
+      const lat = body.office_lat === null || body.office_lat === '' || body.office_lat === undefined ? null : Number(body.office_lat)
+      const lng = body.office_lng === null || body.office_lng === '' || body.office_lng === undefined ? null : Number(body.office_lng)
+      if (lat !== null && (!Number.isFinite(lat) || lat < -90 || lat > 90)) throw new Error('Invalid office latitude')
+      if (lng !== null && (!Number.isFinite(lng) || lng < -180 || lng > 180)) throw new Error('Invalid office longitude')
+      const radius = Math.min(5000, Math.max(20, Number(body.office_radius_m) || 120))
+      const ips = safeText(body.office_ip_allowlist, 500)
+        .split(/[,\s]+/)
+        .map((s) => s.trim())
+        .filter((s) => /^[0-9a-fA-F.:]+$/.test(s))
+        .join(', ')
+      const allowedModes = new Set(['open', 'gps', 'ip', 'both', 'either'])
+      const mode = allowedModes.has(String(body.attendance_mode || '')) ? String(body.attendance_mode) : 'open'
+      await env.DB.prepare(
+        'UPDATE taskms_organizations SET office_lat=?, office_lng=?, office_radius_m=?, office_ip_allowlist=?, attendance_mode=? WHERE id=?'
+      ).bind(lat, lng, radius, ips || null, mode, orgId).run()
+      return json({ success: true, attendance_mode: mode, office_radius_m: radius, office_ip_allowlist: ips }, 200, req)
+    }
     case 'clock_in': {
       const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kathmandu' })
       const existing = await env.DB.prepare('SELECT id, check_in_at FROM taskms_attendance WHERE user_id=? AND work_date=?').bind(myId, today).first<{ id: string; check_in_at: string }>()
       if (existing) return json({ attendance: existing, already: true }, 200, req)
       const unitId = await mustUnit(body.unit_id)
       await canView(unitId)
-      const id = crypto.randomUUID()
       const orgId = profile.org_id || 'org-global-era'
-      await env.DB.prepare("INSERT INTO taskms_attendance (id, org_id, unit_id, user_id, work_date, check_in_at, status, notes, created_at) VALUES (?,?,?,?,?,?,'Present',?,?)")
-        .bind(id, orgId, unitId, myId, today, ts, safeText(body.notes, 300) || null, ts).run()
-      return json({ attendance: { id, work_date: today, check_in_at: ts } }, 200, req)
+      const clientIp = (req.headers.get('CF-Connecting-IP') || '').trim()
+      const lat = body.lat === null || body.lat === undefined || body.lat === '' ? null : Number(body.lat)
+      const lng = body.lng === null || body.lng === undefined || body.lng === '' ? null : Number(body.lng)
+
+      const sec = await env.DB.prepare(
+        'SELECT office_lat, office_lng, office_radius_m, office_ip_allowlist, attendance_mode FROM taskms_organizations WHERE id=?'
+      ).bind(orgId).first<{ office_lat: number | null; office_lng: number | null; office_radius_m: number | null; office_ip_allowlist: string | null; attendance_mode: string | null }>()
+      const mode = sec?.attendance_mode || 'open'
+      const radiusM = Math.max(20, Number(sec?.office_radius_m) || 120)
+
+      let distanceM: number | null = null
+      let gpsOk = false
+      if (sec?.office_lat != null && sec?.office_lng != null && lat !== null && lng !== null && Number.isFinite(lat) && Number.isFinite(lng)) {
+        const R = 6371000
+        const dLat = ((lat - sec.office_lat) * Math.PI) / 180
+        const dLng = ((lng - sec.office_lng) * Math.PI) / 180
+        const a = Math.sin(dLat / 2) ** 2 + Math.cos((sec.office_lat * Math.PI) / 180) * Math.cos((lat * Math.PI) / 180) * Math.sin(dLng / 2) ** 2
+        distanceM = Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)))
+        gpsOk = distanceM <= radiusM
+      }
+      const allowIps = (sec?.office_ip_allowlist || '').split(/[,\s]+/).map((s) => s.trim()).filter(Boolean)
+      const ipOk = Boolean(clientIp && allowIps.includes(clientIp))
+
+      if (mode === 'gps' && !gpsOk) {
+        if (lat === null || lng === null) throw new Error('GPS location is required for Check-In. Please allow location access and try again.')
+        throw new Error(`Check-In denied: you are ${distanceM ?? '?'}m away from office (allowed: ${radiusM}m).`)
+      }
+      if (mode === 'ip' && !ipOk) {
+        throw new Error(`Check-In denied: connect to Office Wi-Fi to check in. (Your IP: ${clientIp || 'unknown'})`)
+      }
+      if (mode === 'both' && (!gpsOk || !ipOk)) {
+        const why = [!gpsOk ? `GPS (${distanceM !== null ? `${distanceM}m > ${radiusM}m` : 'missing'})` : '', !ipOk ? `Wi-Fi IP (${clientIp || 'unknown'})` : ''].filter(Boolean).join(' & ')
+        throw new Error(`Check-In denied: verify ${why}.`)
+      }
+      if (mode === 'either' && !gpsOk && !ipOk) {
+        throw new Error(`Check-In denied: must be inside office GPS (${radiusM}m) OR on Office Wi-Fi.`)
+      }
+
+      const id = crypto.randomUUID()
+      await env.DB.prepare("INSERT INTO taskms_attendance (id, org_id, unit_id, user_id, work_date, check_in_at, status, notes, created_at, check_in_lat, check_in_lng, check_in_ip, distance_m) VALUES (?,?,?,?,?,?,'Present',?,?,?,?,?,?)")
+        .bind(id, orgId, unitId, myId, today, ts, safeText(body.notes, 300) || null, ts, Number.isFinite(lat as number) ? lat : null, Number.isFinite(lng as number) ? lng : null, clientIp || null, distanceM).run()
+      return json({ attendance: { id, work_date: today, check_in_at: ts, distance_m: distanceM, check_in_ip: clientIp || null } }, 200, req)
     }
     case 'clock_out': {
       const today = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Kathmandu' })
