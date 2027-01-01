@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   Archive,
+  ArrowDownAZ,
+  ArrowUpAZ,
   ChevronDown,
   ChevronRight,
   Download,
@@ -35,6 +37,7 @@ import { api, uploadEvidenceFile } from '../lib/supabase'
 import { useAuth } from '../lib/auth'
 import { useI18n } from '../lib/i18n'
 import { Badge, Btn, Card, Empty, Field, Loader, PageTitle, SearchInput, Select, Surface, TextInput } from '../components/UI'
+import { FilePreviewModal } from '../components/FilePreviewModal'
 import { dateLabel } from '../lib/utils'
 
 type Visibility = 'admin' | 'manager' | 'team_view' | 'team_upload' | 'personal'
@@ -96,6 +99,8 @@ export default function Documents() {
   const [currentFolderId, setCurrentFolderId] = useState<string | null>(null)
   const [q, setQ] = useState('')
   const [typeFilter, setTypeFilter] = useState<'all' | 'pdf' | 'image' | 'sheet' | 'starred'>('all')
+  const [sortBy, setSortBy] = useState<'name' | 'date' | 'size' | 'type'>('date')
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc')
   const [view, setViewState] = useState<DriveViewMode>(() => {
     try { const v = localStorage.getItem(VIEW_KEY) as DriveViewMode; if (VIEW_OPTIONS.some((o) => o.id === v)) return v } catch { /* ignore */ }
     return 'large'
@@ -159,21 +164,39 @@ export default function Documents() {
     return chain
   }, [currentFolder, folderMap])
 
-  const foldersHere = useMemo(() => allFolders.filter((f) => {
-    if (!showArchived && f.archived_at) return false
-    if (showArchived && !f.archived_at) return false
-    if (q.trim()) return f.name.toLowerCase().includes(q.toLowerCase())
-    return f.parent_id === currentFolderId
-  }), [allFolders, currentFolderId, q, showArchived])
+  const foldersHere = useMemo(() => {
+    const base = allFolders.filter((f) => {
+      if (!showArchived && f.archived_at) return false
+      if (showArchived && !f.archived_at) return false
+      if (q.trim()) return f.name.toLowerCase().includes(q.toLowerCase())
+      return f.parent_id === currentFolderId
+    })
+    const mul = sortDir === 'asc' ? 1 : -1
+    return [...base].sort((a, b) => {
+      if (a.is_starred !== b.is_starred) return b.is_starred - a.is_starred
+      if (sortBy === 'date') return a.created_at.localeCompare(b.created_at) * mul
+      return a.name.localeCompare(b.name) * mul
+    })
+  }, [allFolders, currentFolderId, q, showArchived, sortBy, sortDir])
 
-  const filesHere = useMemo(() => allFiles.filter((fi) => {
-    if (!showArchived && fi.archived_at) return false
-    if (showArchived && !fi.archived_at) return false
-    if (typeFilter === 'starred' && !fi.is_starred) return false
-    if (typeFilter !== 'all' && typeFilter !== 'starred' && fileKind(fi.mime_type, fi.name) !== typeFilter) return false
-    if (q.trim()) return fi.name.toLowerCase().includes(q.toLowerCase())
-    return fi.folder_id === currentFolderId
-  }), [allFiles, currentFolderId, q, showArchived, typeFilter])
+  const filesHere = useMemo(() => {
+    const base = allFiles.filter((fi) => {
+      if (!showArchived && fi.archived_at) return false
+      if (showArchived && !fi.archived_at) return false
+      if (typeFilter === 'starred' && !fi.is_starred) return false
+      if (typeFilter !== 'all' && typeFilter !== 'starred' && fileKind(fi.mime_type, fi.name) !== typeFilter) return false
+      if (q.trim()) return fi.name.toLowerCase().includes(q.toLowerCase())
+      return fi.folder_id === currentFolderId
+    })
+    const mul = sortDir === 'asc' ? 1 : -1
+    return [...base].sort((a, b) => {
+      if (a.is_starred !== b.is_starred) return b.is_starred - a.is_starred
+      if (sortBy === 'size') return ((a.size_bytes || 0) - (b.size_bytes || 0)) * mul
+      if (sortBy === 'type') return fileKind(a.mime_type, a.name).localeCompare(fileKind(b.mime_type, b.name)) * mul
+      if (sortBy === 'date') return a.created_at.localeCompare(b.created_at) * mul
+      return a.name.localeCompare(b.name) * mul
+    })
+  }, [allFiles, currentFolderId, q, showArchived, typeFilter, sortBy, sortDir])
 
   const selectedFile = useMemo(() => filesHere.find((f) => f.id === selectedFileId) || filesHere[0] || null, [filesHere, selectedFileId])
 
@@ -313,13 +336,22 @@ export default function Documents() {
         <Card className="list-panel" style={{ minWidth: 0 }}>
           <div className="list-toolbar">
             <SearchInput value={q} onChange={setQ} placeholder="Search folders or files…" />
-            <Select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)} style={{ maxWidth: 130 }}>
+            <Select aria-label="Filter by type" value={typeFilter} onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)} style={{ maxWidth: 122 }}>
               <option value="all">All Types</option>
               <option value="image">Images</option>
               <option value="pdf">PDF</option>
               <option value="sheet">Sheets</option>
               <option value="starred">Starred</option>
             </Select>
+            <Select aria-label="Sort by" value={sortBy} onChange={(e) => setSortBy(e.target.value as typeof sortBy)} style={{ maxWidth: 112 }}>
+              <option value="date">Sort: Date</option>
+              <option value="name">Sort: Name</option>
+              <option value="size">Sort: Size</option>
+              <option value="type">Sort: Type</option>
+            </Select>
+            <button type="button" className="tbl-icon-btn" style={{ border: '1px solid var(--ds-border)' }} title={sortDir === 'asc' ? 'Ascending (click for Descending)' : 'Descending (click for Ascending)'} aria-label="Toggle sort direction" onClick={() => setSortDir((d) => (d === 'asc' ? 'desc' : 'asc'))}>
+              {sortDir === 'asc' ? <ArrowUpAZ size={15} /> : <ArrowDownAZ size={15} />}
+            </button>
             <button type="button" className="tbl-icon-btn" style={{ width: 'auto', padding: '0 10px', gap: 5, display: 'inline-flex', border: '1px solid var(--ds-border)', background: showArchived ? 'var(--ds-danger-bg)' : undefined, color: showArchived ? 'var(--ds-danger-fg)' : undefined }} onClick={() => setShowArchived((v) => !v)}>
               <Trash2 size={14} /><span style={{ fontSize: 12, fontWeight: 600 }}>{showArchived ? `Trash (${trashCount})` : `Trash${trashCount ? ` (${trashCount})` : ''}`}</span>
             </button>
@@ -597,50 +629,19 @@ export default function Documents() {
         </form>
       </Surface>
 
-      {/* Full Screen Preview Modal */}
-      <Surface
-        open={Boolean(previewFile)}
-        onOpenChange={(v) => !v && setPreviewFile(null)}
-        size="wide"
-        title={previewFile?.name || 'Preview'}
-        description={previewFile ? `${fileKind(previewFile.mime_type, previewFile.name).toUpperCase()} · ${fmtSize(previewFile.size_bytes)} · ${dateLabel(previewFile.created_at)}` : undefined}
-        footer={previewFile ? (
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', flexWrap: 'wrap', gap: 8 }}>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              <Btn variant="secondary" onClick={() => void toggleStarFile(previewFile)}><Star size={14} fill={previewFile.is_starred ? '#f59e0b' : 'none'} style={{ color: previewFile.is_starred ? '#f59e0b' : undefined }} /> {previewFile.is_starred ? 'Starred' : 'Star'}</Btn>
-              {(isManager || previewFile.uploaded_by === profile?.id) && !previewFile.archived_at && (
-                <>
-                  <Btn variant="secondary" onClick={() => { setRenameFile(previewFile); setRenameText(previewFile.name) }}><Edit3 size={14} /> Rename</Btn>
-                  <Btn variant="secondary" onClick={() => { setMoveFile(previewFile); setMoveTarget(previewFile.folder_id || '') }}><MoveRight size={14} /> Move</Btn>
-                </>
-              )}
-              {(isManager || previewFile.uploaded_by === profile?.id) && (
-                <Btn variant="secondary" onClick={() => { const f = previewFile; setPreviewFile(null); void archiveFile(f) }}>
-                  {previewFile.archived_at ? <RotateCcw size={14} /> : <Trash2 size={14} />}
-                  {previewFile.archived_at ? 'Restore' : 'Trash'}
-                </Btn>
-              )}
-              {(isManager || previewFile.uploaded_by === profile?.id) && previewFile.archived_at && (
-                <Btn variant="secondary" style={{ color: 'var(--ds-danger-fg)' }} onClick={() => { const f = previewFile; setPreviewFile(null); void deleteForever('file', f.id, f.name) }}>
-                  <Trash2 size={14} /> Delete Forever
-                </Btn>
-              )}
-            </div>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <Btn variant="secondary" onClick={() => setPreviewFile(null)}>Close</Btn>
-              <a className="btn btn-primary" href={previewFile.file_url} target="_blank" rel="noopener noreferrer"><Download size={15} /> Download</a>
-            </div>
-          </div>
-        ) : undefined}
-      >
-        {previewFile && (fileKind(previewFile.mime_type, previewFile.name) === 'image' ? (
-          <img src={previewFile.file_url} alt={previewFile.name} style={{ maxWidth: '100%', maxHeight: '72vh', borderRadius: 12, display: 'block', margin: '0 auto' }} />
-        ) : fileKind(previewFile.mime_type, previewFile.name) === 'pdf' ? (
-          <iframe src={previewFile.file_url} title={previewFile.name} style={{ width: '100%', height: '72vh', border: '1px solid var(--ds-border)', borderRadius: 10 }} />
-        ) : (
-          <div className="qv-cell" style={{ textAlign: 'center', padding: 24 }}><p className="muted">Preview not available for this file type.</p></div>
-        ))}
-      </Surface>
+      {/* Ultra-Premium Multi-Format Preview Modal (Images Zoom/Rotate/Gallery, PDF, Word .docx, Excel/CSV, Text) */}
+      <FilePreviewModal
+        file={previewFile}
+        files={filesHere}
+        canEdit={Boolean(previewFile && (isManager || previewFile.uploaded_by === profile?.id))}
+        onSelectFile={(f) => setPreviewFile(f)}
+        onClose={() => setPreviewFile(null)}
+        onStar={(f) => void toggleStarFile(f)}
+        onRename={(f) => { setRenameFile(f); setRenameText(f.name) }}
+        onMove={(f) => { setMoveFile(f); setMoveTarget(f.folder_id || '') }}
+        onTrash={(f) => { setPreviewFile(null); void archiveFile(f) }}
+        onDeleteForever={(f) => { setPreviewFile(null); void deleteForever('file', f.id, f.name) }}
+      />
 
       {/* Move / Rename */}
       <Surface open={Boolean(moveFile)} onOpenChange={(v) => !v && setMoveFile(null)} size="compact" title={`Move "${moveFile?.name || ''}"`} footer={<><Btn variant="secondary" onClick={() => setMoveFile(null)}>Cancel</Btn><Btn form="mv-form" type="submit" loading={busy}>Move</Btn></>}>
