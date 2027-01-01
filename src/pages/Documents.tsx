@@ -21,9 +21,11 @@ import {
   Lock,
   MoveRight,
   PanelRight,
+  RotateCcw,
   ShieldCheck,
   Star,
   Table2,
+  Trash2,
   Upload,
   Users,
   X,
@@ -104,6 +106,9 @@ export default function Documents() {
   const [viewMenuOpen, setViewMenuOpen] = useState(false)
   const [selectedFileId, setSelectedFileId] = useState<string | null>(null)
   const [showArchived, setShowArchived] = useState(false)
+  const trashCount = useMemo(() => allFoldersCount() + allFilesCount(), [data])
+  function allFoldersCount() { return (data?.folders || []).filter((f) => Boolean(f.archived_at)).length }
+  function allFilesCount() { return (data?.files || []).filter((f) => Boolean(f.archived_at)).length }
   const [uploading, setUploading] = useState(false)
   const [busy, setBusy] = useState(false)
 
@@ -190,7 +195,30 @@ export default function Documents() {
     try { await api('drive_update_file', { id: fi.id, is_starred: !fi.is_starred }); await refresh() } catch (err) { toast.error((err as Error).message) }
   }
   async function archiveFile(fi: DriveFile) {
-    try { await api('drive_update_file', { id: fi.id, archived: !fi.archived_at }); toast.success(fi.archived_at ? 'Restored' : 'Archived'); await refresh() } catch (err) { toast.error((err as Error).message) }
+    try { await api('drive_update_file', { id: fi.id, archived: !fi.archived_at }); toast.success(fi.archived_at ? 'Restored from Trash' : 'Moved to Trash'); await refresh() } catch (err) { toast.error((err as Error).message) }
+  }
+  async function trashFolder(f: DriveFolder, e?: React.MouseEvent) {
+    e?.stopPropagation()
+    try { await api('drive_update_folder', { id: f.id, archived: !f.archived_at }); toast.success(f.archived_at ? 'Folder restored from Trash' : 'Folder moved to Trash'); await refresh() } catch (err) { toast.error((err as Error).message) }
+  }
+  async function deleteForever(kind: 'file' | 'folder', id: string, name: string) {
+    if (!window.confirm(`Permanently delete "${name}"? This cannot be undone.`)) return
+    try {
+      await api('drive_delete_permanent', { kind, id })
+      toast.success(`"${name}" permanently deleted`)
+      setSelectedFileId(null)
+      await refresh()
+    } catch (err) { toast.error((err as Error).message) }
+  }
+  async function emptyTrash() {
+    if (!window.confirm('Permanently delete ALL items in Trash? This cannot be undone.')) return
+    setBusy(true)
+    try {
+      await api('drive_empty_trash')
+      toast.success('Trash emptied')
+      setSelectedFileId(null)
+      await refresh()
+    } catch (err) { toast.error((err as Error).message) } finally { setBusy(false) }
   }
   async function doMoveFile(e: React.FormEvent) {
     e.preventDefault(); if (!moveFile) return; setBusy(true)
@@ -278,8 +306,8 @@ export default function Documents() {
               <option value="sheet">Sheets</option>
               <option value="starred">Starred</option>
             </Select>
-            <button type="button" className="tbl-icon-btn" style={{ width: 'auto', padding: '0 10px', gap: 5, display: 'inline-flex', border: '1px solid var(--ds-border)', background: showArchived ? 'var(--ds-info-bg)' : undefined }} onClick={() => setShowArchived((v) => !v)}>
-              <Archive size={14} /><span style={{ fontSize: 12, fontWeight: 600 }}>{showArchived ? 'Archived' : 'Active'}</span>
+            <button type="button" className="tbl-icon-btn" style={{ width: 'auto', padding: '0 10px', gap: 5, display: 'inline-flex', border: '1px solid var(--ds-border)', background: showArchived ? 'var(--ds-danger-bg)' : undefined, color: showArchived ? 'var(--ds-danger-fg)' : undefined }} onClick={() => setShowArchived((v) => !v)}>
+              <Trash2 size={14} /><span style={{ fontSize: 12, fontWeight: 600 }}>{showArchived ? `Trash (${trashCount})` : `Trash${trashCount ? ` (${trashCount})` : ''}`}</span>
             </button>
 
             {/* Explorer View Dropdown */}
@@ -309,6 +337,15 @@ export default function Documents() {
             </div>
           </div>
 
+          {showArchived && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, padding: '10px 14px', marginBottom: 12, borderRadius: 10, background: 'var(--ds-danger-bg)', border: '1px solid var(--ds-danger-bd)', color: 'var(--ds-danger-fg)', fontSize: 12.5 }}>
+              <span><b>Trash:</b> Deleted items stay here safely until you restore or permanently delete them.</span>
+              {isAdmin && trashCount > 0 && (
+                <Btn variant="secondary" disabled={busy} onClick={() => void emptyTrash()}><Trash2 size={13} /> Empty Trash</Btn>
+              )}
+            </div>
+          )}
+
           {isLoading ? (
             <Loader />
           ) : error ? (
@@ -335,10 +372,14 @@ export default function Documents() {
                           </div>
                         </div>
                         <div style={{ display: 'flex' }} onClick={(e) => e.stopPropagation()}>
-                          <button type="button" className="tbl-icon-btn" title="Star" aria-label={`Star folder ${f.name}`} onClick={(e) => void toggleStarFolder(f, e)}>
-                            <Star size={13} fill={f.is_starred ? '#f59e0b' : 'none'} style={{ color: f.is_starred ? '#f59e0b' : undefined }} />
-                          </button>
-                          {isManager && <button type="button" className="tbl-icon-btn" aria-label={`Edit folder ${f.name}`} onClick={() => { setFolderForm({ id: f.id, name: f.name, color: f.color, visibility: f.visibility }); setFolderModal(true) }}><Edit3 size={13} /></button>}
+                          {!f.archived_at && (
+                            <button type="button" className="tbl-icon-btn" title="Star" aria-label={`Star folder ${f.name}`} onClick={(e) => void toggleStarFolder(f, e)}>
+                              <Star size={13} fill={f.is_starred ? '#f59e0b' : 'none'} style={{ color: f.is_starred ? '#f59e0b' : undefined }} />
+                            </button>
+                          )}
+                          {isManager && !f.archived_at && <button type="button" className="tbl-icon-btn" title="Rename / Settings" aria-label={`Edit folder ${f.name}`} onClick={() => { setFolderForm({ id: f.id, name: f.name, color: f.color, visibility: f.visibility }); setFolderModal(true) }}><Edit3 size={13} /></button>}
+                          {isManager && <button type="button" className="tbl-icon-btn" title={f.archived_at ? 'Restore Folder' : 'Move to Trash'} aria-label={`${f.archived_at ? 'Restore' : 'Delete'} folder ${f.name}`} onClick={(e) => void trashFolder(f, e)}>{f.archived_at ? <RotateCcw size={13} /> : <Trash2 size={13} />}</button>}
+                          {isManager && f.archived_at && <button type="button" className="tbl-icon-btn" title="Delete Forever" aria-label={`Permanently delete folder ${f.name}`} style={{ color: 'var(--ds-danger-fg)' }} onClick={() => void deleteForever('folder', f.id, f.name)}><Trash2 size={13} /></button>}
                         </div>
                       </div>
                     )
@@ -499,9 +540,10 @@ export default function Documents() {
               <button type="button" className="tbl-icon-btn" title="Star" onClick={() => void toggleStarFile(selectedFile)}><Star size={15} fill={selectedFile.is_starred ? '#f59e0b' : 'none'} style={{ color: selectedFile.is_starred ? '#f59e0b' : undefined }} /></button>
               {(isManager || selectedFile.uploaded_by === profile?.id) && (
                 <>
-                  <button type="button" className="tbl-icon-btn" title="Rename" onClick={() => { setRenameFile(selectedFile); setRenameText(selectedFile.name) }}><Edit3 size={15} /></button>
-                  <button type="button" className="tbl-icon-btn" title="Move" onClick={() => { setMoveFile(selectedFile); setMoveTarget(selectedFile.folder_id || '') }}><MoveRight size={15} /></button>
-                  <button type="button" className="tbl-icon-btn" title={selectedFile.archived_at ? 'Restore' : 'Archive'} onClick={() => void archiveFile(selectedFile)}><Archive size={15} /></button>
+                  <button type="button" className="tbl-icon-btn" title="Rename" aria-label={`Rename ${selectedFile.name}`} onClick={() => { setRenameFile(selectedFile); setRenameText(selectedFile.name) }}><Edit3 size={15} /></button>
+                  <button type="button" className="tbl-icon-btn" title="Move" aria-label={`Move ${selectedFile.name}`} onClick={() => { setMoveFile(selectedFile); setMoveTarget(selectedFile.folder_id || '') }}><MoveRight size={15} /></button>
+                  <button type="button" className="tbl-icon-btn" title={selectedFile.archived_at ? 'Restore from Trash' : 'Move to Trash'} aria-label={`${selectedFile.archived_at ? 'Restore' : 'Delete'} ${selectedFile.name}`} onClick={() => void archiveFile(selectedFile)}>{selectedFile.archived_at ? <RotateCcw size={15} /> : <Trash2 size={15} />}</button>
+                  {selectedFile.archived_at && <button type="button" className="tbl-icon-btn" title="Delete Forever" aria-label={`Permanently delete ${selectedFile.name}`} style={{ color: 'var(--ds-danger-fg)' }} onClick={() => void deleteForever('file', selectedFile.id, selectedFile.name)}><Trash2 size={15} /></button>}
                 </>
               )}
             </div>

@@ -2724,6 +2724,51 @@ Topic: """${topic}"""`
       }
       return json({ success: true }, 200, req)
     }
+    case 'drive_delete_permanent': {
+      const orgId = profile.org_id || 'org-global-era'
+      const kind = String(body.kind || 'file')
+      const id = String(body.id || '')
+      if (kind === 'folder') {
+        managerOnly()
+        const cur = await env.DB.prepare('SELECT id, visibility, archived_at FROM taskms_drive_folders WHERE id=? AND org_id=?').bind(id, orgId).first<{ id: string; visibility: string; archived_at: string | null }>()
+        if (!cur) throw new Error('Folder not found')
+        if (profile.role !== 'admin' && cur.visibility === 'admin') throw new Error('Admin-Only folder')
+        if (!cur.archived_at) throw new Error('Move folder to Trash before permanent delete')
+        await env.DB.batch([
+          env.DB.prepare('UPDATE taskms_drive_folders SET parent_id=NULL WHERE parent_id=? AND org_id=?').bind(id, orgId),
+          env.DB.prepare('UPDATE taskms_drive_files SET folder_id=NULL WHERE folder_id=? AND org_id=?').bind(id, orgId),
+          env.DB.prepare('DELETE FROM taskms_drive_folders WHERE id=? AND org_id=?').bind(id, orgId),
+        ])
+        return json({ success: true, deleted: 'folder' }, 200, req)
+      }
+      const cur = await env.DB.prepare('SELECT id, file_url, uploaded_by, archived_at FROM taskms_drive_files WHERE id=? AND org_id=?').bind(id, orgId).first<{ id: string; file_url: string; uploaded_by: string | null; archived_at: string | null }>()
+      if (!cur) throw new Error('File not found')
+      if (profile.role === 'staff' && String(cur.uploaded_by) !== myId) throw new Error('You can only delete files you uploaded')
+      if (!cur.archived_at) throw new Error('Move file to Trash before permanent delete')
+      await env.DB.prepare('DELETE FROM taskms_drive_files WHERE id=? AND org_id=?').bind(id, orgId).run()
+      // Best-effort cleanup in R2 bucket
+      if (cur.file_url && cur.file_url.includes('/api/files/')) {
+        const key = decodeURIComponent(cur.file_url.split('/api/files/')[1] || '').split('?')[0]
+        if (key) { try { await env.FILES.delete(key) } catch { /* ignore */ } }
+      }
+      return json({ success: true, deleted: 'file' }, 200, req)
+    }
+    case 'drive_empty_trash': {
+      adminOnly()
+      const orgId = profile.org_id || 'org-global-era'
+      const trashedFiles = (await env.DB.prepare('SELECT id, file_url FROM taskms_drive_files WHERE org_id=? AND archived_at IS NOT NULL').bind(orgId).all<{ id: string; file_url: string }>()).results || []
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM taskms_drive_files WHERE org_id=? AND archived_at IS NOT NULL').bind(orgId),
+        env.DB.prepare('DELETE FROM taskms_drive_folders WHERE org_id=? AND archived_at IS NOT NULL').bind(orgId),
+      ])
+      for (const f of trashedFiles) {
+        if (f.file_url && f.file_url.includes('/api/files/')) {
+          const key = decodeURIComponent(f.file_url.split('/api/files/')[1] || '').split('?')[0]
+          if (key) { try { await env.FILES.delete(key) } catch { /* ignore */ } }
+        }
+      }
+      return json({ success: true, deleted_files: trashedFiles.length }, 200, req)
+    }
     default:
       return err(`Unknown action: ${action}`, 400, req)
   }
