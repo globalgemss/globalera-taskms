@@ -41,6 +41,7 @@ export async function sendAakashSms(
 ): Promise<{ sent: boolean; status: string; reason?: string }> {
   const phone = normalizeNepalPhone(rawPhone)
   const preview = message.trim().slice(0, 160)
+  const logPreview = kind === 'app_otp' ? preview.replace(/\b\d{4,8}\b/, '******') : preview
   const ts = nowIso()
 
   if (!phone) {
@@ -55,13 +56,13 @@ export async function sendAakashSms(
   if (org && used >= org.sms_monthly_limit) {
     await env.DB.prepare(
       'INSERT INTO taskms_sms_logs (id, org_id, recipient, kind, message_preview, status, provider_response, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)'
-    ).bind(crypto.randomUUID(), orgId, phone, kind, preview, 'quota_exceeded', 'Monthly SMS limit reached', actorId || null, ts).run()
+    ).bind(crypto.randomUUID(), orgId, phone, kind, logPreview, 'quota_exceeded', 'Monthly SMS limit reached', actorId || null, ts).run()
     return { sent: false, status: 'quota_exceeded', reason: 'Monthly SMS quota exceeded' }
   }
   if (!env.AAKASH_SMS_TOKEN) {
     await env.DB.prepare(
       'INSERT INTO taskms_sms_logs (id, org_id, recipient, kind, message_preview, status, provider_response, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)'
-    ).bind(crypto.randomUUID(), orgId, phone, kind, preview, 'not_configured', 'AAKASH_SMS_TOKEN secret not set', actorId || null, ts).run()
+    ).bind(crypto.randomUUID(), orgId, phone, kind, logPreview, 'not_configured', 'AAKASH_SMS_TOKEN secret not set', actorId || null, ts).run()
     return { sent: false, status: 'not_configured', reason: 'AAKASH_SMS_TOKEN secret is not configured in Cloudflare Worker.' }
   }
 
@@ -84,12 +85,12 @@ export async function sendAakashSms(
     const status = ok ? 'sent' : 'failed'
     await env.DB.prepare(
       'INSERT INTO taskms_sms_logs (id, org_id, recipient, kind, message_preview, status, provider_response, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)'
-    ).bind(crypto.randomUUID(), orgId, phone, kind, preview, status, bodyText.slice(0, 240), actorId || null, ts).run()
+    ).bind(crypto.randomUUID(), orgId, phone, kind, logPreview, status, bodyText.slice(0, 240), actorId || null, ts).run()
     return { sent: ok, status, ...(ok ? {} : { reason: 'Provider rejected SMS' }) }
   } catch (e) {
     await env.DB.prepare(
       'INSERT INTO taskms_sms_logs (id, org_id, recipient, kind, message_preview, status, provider_response, created_by, created_at) VALUES (?,?,?,?,?,?,?,?,?)'
-    ).bind(crypto.randomUUID(), orgId, phone, kind, preview, 'failed', String((e as Error)?.message || '').slice(0, 240), actorId || null, ts).run()
+    ).bind(crypto.randomUUID(), orgId, phone, kind, logPreview, 'failed', String((e as Error)?.message || '').slice(0, 240), actorId || null, ts).run()
     return { sent: false, status: 'failed', reason: 'SMS gateway unreachable' }
   }
 }

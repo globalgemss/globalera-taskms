@@ -3140,13 +3140,13 @@ async function handlePhoneAuth(req: Request, env: Env, sub: string): Promise<Res
     const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000))
     const salt = randHex(16)
     const hash = await pbkdf2Hash(code, salt)
-    const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString()
+    const expiresAt = new Date(Date.now() + 5 * 60_000).toISOString()
     await env.DB.prepare(
       'INSERT INTO taskms_phone_otps (id, phone, user_id, code_hash, code_salt, expires_at, attempts, created_at) VALUES (?,?,?,?,?,?,0,?)'
     ).bind(crypto.randomUUID(), clean, user.id, hash, salt, expiresAt, nowIso()).run()
-    const smsRes = await sendAakashSms(env, user.org_id || 'org-global-era', clean, `Global Era TaskMS login OTP: ${code}. Valid for 10 minutes. Do not share.`, 'app_otp', user.id)
+    const smsRes = await sendAakashSms(env, user.org_id || 'org-global-era', clean, `Your Global Era ERP login OTP is ${code}. Valid for 5 minutes. Do not share with anyone.`, 'app_otp', user.id)
     if (!smsRes.sent) return err(smsRes.reason || 'Failed to send SMS OTP. Try Email login.', 502, req)
-    return json({ sent: true, expires_in_seconds: 600, role: user.role, is_super_admin: Number(user.is_super_admin) === 1 }, 200, req)
+    return json({ sent: true, expires_in_seconds: 300, role: user.role, is_super_admin: Number(user.is_super_admin) === 1 }, 200, req)
   }
 
   if (sub === 'verify-otp' && req.method === 'POST') {
