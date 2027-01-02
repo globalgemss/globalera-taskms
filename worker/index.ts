@@ -260,8 +260,8 @@ async function verifyJwt(env: Env, token: string): Promise<{ sub: string; iat: n
   if (!claims.sub || !claims.exp || claims.exp < Math.floor(Date.now() / 1000)) throw new Error('Session expired')
   return claims
 }
-function sanitizeProfile(p: Profile): Omit<Profile, 'password_hash' | 'password_salt'> {
-  const { password_hash: _ph, password_salt: _ps, ...rest } = p
+function sanitizeProfile(p: Profile & { app_pin_hash?: string | null; app_pin_salt?: string | null }): Record<string, unknown> {
+  const { password_hash: _ph, password_salt: _ps, app_pin_hash: _ah, app_pin_salt: _as, ...rest } = p
   return rest
 }
 function normalizeRow(row: Record<string, unknown>): Record<string, unknown> {
@@ -3106,6 +3106,116 @@ async function handleBiometric(req: Request, env: Env, url: URL): Promise<Respon
   return json({ error: 'Unknown biometric endpoint' }, 404, req)
 }
 
+async function handlePhoneAuth(req: Request, env: Env, sub: string): Promise<Response> {
+  const findByPhone = async (raw: string) => {
+    const clean = normalizeNepalPhone(raw)
+    if (!clean) return { clean: '', user: null as (Profile & { app_pin_hash?: string | null; app_pin_salt?: string | null }) | null }
+    const rows = (await env.DB.prepare("SELECT * FROM taskms_profiles WHERE phone IS NOT NULL AND status='Active'").all<Profile & { app_pin_hash?: string | null; app_pin_salt?: string | null }>()).results || []
+    const user = rows.find((u) => normalizeNepalPhone(String(u.phone || '')) === clean) || null
+    return { clean, user }
+  }
+
+  if (sub === 'check' && req.method === 'POST') {
+    const body = (await req.json()) as { phone?: string }
+    const { clean, user } = await findByPhone(String(body.phone || ''))
+    if (!clean) return err('Enter a valid 10-digit Nepal mobile number', 400, req)
+    if (!user) return json({ exists: false }, 200, req)
+    return json({
+      exists: true,
+      has_pin: Boolean(user.app_pin_hash && user.app_pin_salt),
+      role: user.role,
+      is_super_admin: Number(user.is_super_admin) === 1,
+      full_name_hint: String(user.full_name || '').split(' ')[0],
+    }, 200, req)
+  }
+
+  if (sub === 'request-otp' && req.method === 'POST') {
+    const body = (await req.json()) as { phone?: string }
+    const { clean, user } = await findByPhone(String(body.phone || ''))
+    if (!clean) return err('Enter a valid 10-digit Nepal mobile number', 400, req)
+    if (!user) return err('No active account found for this phone number', 404, req)
+    const rlKey = `otp_req:${clean}`
+    if (!(await checkRateLimit(env, rlKey, 5, 900))) return err('Too many OTP requests. Please wait 15 minutes.', 429, req)
+    await recordAttempt(env, rlKey, 5, 900)
+    const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000))
+    const salt = randHex(16)
+    const hash = await pbkdf2Hash(code, salt)
+    const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString()
+    await env.DB.prepare(
+      'INSERT INTO taskms_phone_otps (id, phone, user_id, code_hash, code_salt, expires_at, attempts, created_at) VALUES (?,?,?,?,?,?,0,?)'
+    ).bind(crypto.randomUUID(), clean, user.id, hash, salt, expiresAt, nowIso()).run()
+    const smsRes = await sendAakashSms(env, user.org_id || 'org-global-era', clean, `Global Era TaskMS login OTP: ${code}. Valid for 10 minutes. Do not share.`, 'app_otp', user.id)
+    if (!smsRes.sent) return err(smsRes.reason || 'Failed to send SMS OTP. Try Email login.', 502, req)
+    return json({ sent: true, expires_in_seconds: 600, role: user.role, is_super_admin: Number(user.is_super_admin) === 1 }, 200, req)
+  }
+
+  if (sub === 'verify-otp' && req.method === 'POST') {
+    const body = (await req.json()) as { phone?: string; otp?: string }
+    const { clean, user } = await findByPhone(String(body.phone || ''))
+    const otp = String(body.otp || '').replace(/\D/g, '')
+    if (!clean || otp.length !== 6) return err('Enter valid phone number and 6-digit OTP', 400, req)
+    if (!user) return err('Account not found', 404, req)
+    const rec = await env.DB.prepare(
+      'SELECT * FROM taskms_phone_otps WHERE phone=? AND user_id=? AND consumed_at IS NULL ORDER BY created_at DESC LIMIT 1'
+    ).bind(clean, user.id).first<{ id: string; code_hash: string; code_salt: string; expires_at: string; attempts: number }>()
+    if (!rec) return err('No active OTP found. Request a new OTP.', 400, req)
+    if (new Date(rec.expires_at).getTime() < Date.now()) return err('OTP expired. Request a new OTP.', 400, req)
+    if (rec.attempts >= 5) return err('Too many wrong OTP attempts. Request a new OTP.', 429, req)
+    const computed = await pbkdf2Hash(otp, rec.code_salt)
+    if (!timingSafeEq(computed, rec.code_hash)) {
+      await env.DB.prepare('UPDATE taskms_phone_otps SET attempts=attempts+1 WHERE id=?').bind(rec.id).run()
+      return err('Incorrect OTP code', 401, req)
+    }
+    await env.DB.prepare('UPDATE taskms_phone_otps SET consumed_at=? WHERE id=?').bind(nowIso(), rec.id).run()
+    const { token, expires_at } = await signJwt(env, user.id, user.role, user.email)
+    const org = await env.DB.prepare('SELECT id, code, name, plan, status, max_users, sms_monthly_limit, sms_enabled, sms_on_leave, sms_on_urgent_task, ai_enabled, duty_start_time, duty_end_time, weekly_off_days FROM taskms_organizations WHERE id=?').bind(user.org_id || 'org-global-era').first()
+    return json({
+      session: { access_token: token, token_type: 'bearer', expires_at, user: { id: user.id, email: user.email, role: user.role } },
+      profile: { ...sanitizeProfile(user), is_super_admin: Number(user.is_super_admin) === 1, organization: org || null },
+      needs_pin_setup: !user.app_pin_hash,
+    }, 200, req)
+  }
+
+  if (sub === 'pin-login' && req.method === 'POST') {
+    const body = (await req.json()) as { phone?: string; pin?: string }
+    const { clean, user } = await findByPhone(String(body.phone || ''))
+    const pin = String(body.pin || '').replace(/\D/g, '')
+    if (!clean || pin.length !== 6) return err('Enter valid phone number and 6-digit PIN', 400, req)
+    const rlKey = `app_pin:${clean}`
+    if (!(await checkRateLimit(env, rlKey, 8, 900))) return err('Too many wrong PIN attempts. Wait 15 minutes or login via SMS OTP.', 429, req)
+    if (!user || !user.app_pin_hash || !user.app_pin_salt) {
+      await recordAttempt(env, rlKey, 8, 900)
+      return err('PIN not set yet. Use SMS OTP for first login.', 401, req)
+    }
+    const computed = await pbkdf2Hash(pin, user.app_pin_salt)
+    if (!timingSafeEq(computed, user.app_pin_hash)) {
+      await recordAttempt(env, rlKey, 8, 900)
+      return err('Incorrect 6-digit PIN', 401, req)
+    }
+    await clearAttempt(env, rlKey)
+    const { token, expires_at } = await signJwt(env, user.id, user.role, user.email)
+    const org = await env.DB.prepare('SELECT id, code, name, plan, status, max_users, sms_monthly_limit, sms_enabled, sms_on_leave, sms_on_urgent_task, ai_enabled, duty_start_time, duty_end_time, weekly_off_days FROM taskms_organizations WHERE id=?').bind(user.org_id || 'org-global-era').first()
+    return json({
+      session: { access_token: token, token_type: 'bearer', expires_at, user: { id: user.id, email: user.email, role: user.role } },
+      profile: { ...sanitizeProfile(user), is_super_admin: Number(user.is_super_admin) === 1, organization: org || null },
+    }, 200, req)
+  }
+
+  if (sub === 'set-pin' && req.method === 'POST') {
+    const actor = await getActor(req, env)
+    const body = (await req.json()) as { pin?: string }
+    const pin = String(body.pin || '').replace(/\D/g, '')
+    if (pin.length !== 6) return err('PIN must be exactly 6 digits', 400, req)
+    const salt = randHex(16)
+    const hash = await pbkdf2Hash(pin, salt)
+    await env.DB.prepare('UPDATE taskms_profiles SET app_pin_hash=?, app_pin_salt=?, updated_at=? WHERE id=?')
+      .bind(hash, salt, nowIso(), actor.userId).run()
+    return json({ success: true }, 200, req)
+  }
+
+  return err('Not found', 404, req)
+}
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     if (req.method === 'OPTIONS') return new Response('ok', { headers: buildSecurityHeaders(req) })
@@ -3115,6 +3225,18 @@ export default {
         return err('Cross-origin request blocked', 403, req)
       }
       if (url.pathname === '/api/health') return json({ ok: true, backend: 'cloudflare-d1-r2', hardened: true }, 200, req)
+      if (url.pathname === '/api/app/version') {
+        return json({
+          version: '2.0.0',
+          build_number: 2,
+          force_update: false,
+          apk_url: 'https://github.com/globalgemss/globalera-taskms/actions',
+          release_notes: 'Unified Phone OTP (Aakash SMS) + 6-digit PIN login, 4 Material Themes, GPS Geofence Attendance, Workspaces, Projects, Tasks + 0ms Timer, Chat/DM, Drive, Notes & Payroll.',
+        }, 200, req)
+      }
+      if (url.pathname.startsWith('/api/auth/phone/')) {
+        return await handlePhoneAuth(req, env, url.pathname.slice('/api/auth/phone/'.length))
+      }
       if (url.pathname.startsWith('/api/biometric/') || url.pathname.startsWith('/iclock/')) return await handleBiometric(req, env, url)
       if (url.pathname === '/api/client-error') return await handleClientError(req, env)
       if (url.pathname.startsWith('/api/auth/')) return await handleAuth(req, env, url.pathname.slice('/api/auth/'.length))

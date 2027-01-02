@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import '../services/api.dart';
 
+enum _AuthStep { phone, pin, otp, setupPin, email }
+
 class LoginScreen extends StatefulWidget {
   final VoidCallback onLoggedIn;
   const LoginScreen({super.key, required this.onLoggedIn});
@@ -10,42 +12,133 @@ class LoginScreen extends StatefulWidget {
 }
 
 class _LoginScreenState extends State<LoginScreen> {
-  bool _isStaffMode = false;
+  _AuthStep _step = _AuthStep.phone;
   bool _busy = false;
-  bool _obscure = true;
   String? _error;
+  String _roleHint = '';
+  String _nameHint = '';
 
+  final _phoneCtrl = TextEditingController(text: TaskMsApi.lastPhone);
+  final _pinCtrl = TextEditingController();
+  final _otpCtrl = TextEditingController();
+  final _newPinCtrl = TextEditingController();
   final _emailCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
-  final _tokenCtrl = TextEditingController();
-  final _pinCtrl = TextEditingController();
 
   @override
   void dispose() {
+    _phoneCtrl.dispose();
+    _pinCtrl.dispose();
+    _otpCtrl.dispose();
+    _newPinCtrl.dispose();
     _emailCtrl.dispose();
     _passCtrl.dispose();
-    _tokenCtrl.dispose();
-    _pinCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _submit() async {
+  Future<void> _checkPhone() async {
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      if (_isStaffMode) {
-        if (_tokenCtrl.text.trim().isEmpty || _pinCtrl.text.trim().length != 4) {
-          throw Exception('Enter your QR link/token and 4-digit PIN');
-        }
-        await TaskMsApi.staffLogin(_tokenCtrl.text, _pinCtrl.text);
-      } else {
-        if (_emailCtrl.text.trim().isEmpty || _passCtrl.text.isEmpty) {
-          throw Exception('Enter your email and password');
-        }
-        await TaskMsApi.login(_emailCtrl.text, _passCtrl.text);
+      final r = await TaskMsApi.checkPhone(_phoneCtrl.text);
+      if (r['exists'] != true) {
+        throw Exception('No account found for this phone number.');
       }
+      final isSA = r['is_super_admin'] == true;
+      final role = isSA ? 'Super Admin' : (r['role'] ?? 'staff').toString().toUpperCase();
+      _roleHint = role;
+      _nameHint = (r['full_name_hint'] ?? '').toString();
+      if (r['has_pin'] == true) {
+        setState(() => _step = _AuthStep.pin);
+      } else {
+        await TaskMsApi.requestPhoneOtp(_phoneCtrl.text);
+        setState(() => _step = _AuthStep.otp);
+      }
+    } catch (e) {
+      setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _sendOtp() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await TaskMsApi.requestPhoneOtp(_phoneCtrl.text);
+      setState(() => _step = _AuthStep.otp);
+    } catch (e) {
+      setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _verifyOtp() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      final data = await TaskMsApi.verifyPhoneOtp(_phoneCtrl.text, _otpCtrl.text);
+      if (data['needs_pin_setup'] == true) {
+        setState(() => _step = _AuthStep.setupPin);
+      } else {
+        widget.onLoggedIn();
+      }
+    } catch (e) {
+      setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _pinLogin() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await TaskMsApi.loginWithAppPin(_phoneCtrl.text, _pinCtrl.text);
+      widget.onLoggedIn();
+    } catch (e) {
+      setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _saveNewPin() async {
+    final pin = _newPinCtrl.text.replaceAll(RegExp(r'\D'), '');
+    if (pin.length != 6) {
+      setState(() => _error = 'Please enter a 6-digit PIN');
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await TaskMsApi.setAppPin(pin);
+      widget.onLoggedIn();
+    } catch (e) {
+      setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _emailLogin() async {
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      await TaskMsApi.login(_emailCtrl.text, _passCtrl.text);
       widget.onLoggedIn();
     } catch (e) {
       setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
@@ -80,62 +173,132 @@ class _LoginScreenState extends State<LoginScreen> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Container(
-                          width: 56,
-                          height: 56,
+                          width: 58,
+                          height: 58,
                           decoration: BoxDecoration(
                             gradient: const LinearGradient(
                               colors: [Color(0xFF2563EB), Color(0xFF142B4C)],
                             ),
-                            borderRadius: BorderRadius.circular(16),
+                            borderRadius: BorderRadius.circular(18),
                           ),
                           alignment: Alignment.center,
                           child: const Text(
                             'GE',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontWeight: FontWeight.w800,
-                              fontSize: 22,
-                            ),
+                            style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 22),
                           ),
                         ),
                         const SizedBox(height: 12),
                         const Text(
                           'Global Era TaskMS',
-                          style: TextStyle(
-                            fontSize: 22,
-                            fontWeight: FontWeight.w800,
-                            color: Color(0xFF0F172A),
-                          ),
+                          style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: Color(0xFF0F172A)),
                         ),
                         const SizedBox(height: 4),
                         const Text(
-                          'Super Admin · Admin · Manager · Staff',
+                          'Super Admin · Admin · Manager · User',
                           style: TextStyle(fontSize: 12.5, color: Color(0xFF64748B)),
                         ),
+                        if (_roleHint.isNotEmpty && _step != _AuthStep.phone && _step != _AuthStep.email) ...[
+                          const SizedBox(height: 10),
+                          Chip(
+                            label: Text(
+                              '${_nameHint.isNotEmpty ? "$_nameHint · " : ""}$_roleHint',
+                              style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 12),
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: 20),
-                        SegmentedButton<bool>(
-                          segments: const [
-                            ButtonSegment(
-                              value: false,
-                              icon: Icon(Icons.admin_panel_settings_outlined, size: 18),
-                              label: Text('Admin / Mgr'),
+
+                        if (_step == _AuthStep.phone) ...[
+                          TextField(
+                            controller: _phoneCtrl,
+                            keyboardType: TextInputType.phone,
+                            onSubmitted: (_) => _checkPhone(),
+                            decoration: const InputDecoration(
+                              labelText: 'Mobile Number (10 digits)',
+                              hintText: '98XXXXXXXX',
+                              prefixIcon: Icon(Icons.phone_android),
                             ),
-                            ButtonSegment(
-                              value: true,
-                              icon: Icon(Icons.qr_code_2, size: 18),
-                              label: Text('Staff PIN'),
+                          ),
+                          const SizedBox(height: 16),
+                          _primaryBtn('Continue', _checkPhone),
+                          TextButton(
+                            onPressed: () => setState(() { _step = _AuthStep.email; _error = null; }),
+                            child: const Text('Use Email & Password instead'),
+                          ),
+                        ] else if (_step == _AuthStep.pin) ...[
+                          TextField(
+                            controller: _pinCtrl,
+                            keyboardType: TextInputType.number,
+                            maxLength: 6,
+                            obscureText: true,
+                            onSubmitted: (_) => _pinLogin(),
+                            decoration: const InputDecoration(
+                              labelText: 'Enter 6-Digit PIN',
+                              prefixIcon: Icon(Icons.pin_outlined),
+                              counterText: '',
                             ),
-                          ],
-                          selected: {_isStaffMode},
-                          onSelectionChanged: (s) {
-                            setState(() {
-                              _isStaffMode = s.first;
-                              _error = null;
-                            });
-                          },
-                        ),
-                        const SizedBox(height: 18),
-                        if (!_isStaffMode) ...[
+                          ),
+                          const SizedBox(height: 14),
+                          _primaryBtn('Sign In with PIN', _pinLogin),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              TextButton(
+                                onPressed: () => setState(() { _step = _AuthStep.phone; _error = null; }),
+                                child: const Text('Change Phone'),
+                              ),
+                              TextButton(
+                                onPressed: _busy ? null : _sendOtp,
+                                child: const Text('Reset via SMS OTP'),
+                              ),
+                            ],
+                          ),
+                        ] else if (_step == _AuthStep.otp) ...[
+                          const Text(
+                            'We sent a 6-digit OTP via Aakash SMS to your mobile.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 12.5, color: Color(0xFF475569)),
+                          ),
+                          const SizedBox(height: 12),
+                          TextField(
+                            controller: _otpCtrl,
+                            keyboardType: TextInputType.number,
+                            maxLength: 6,
+                            onSubmitted: (_) => _verifyOtp(),
+                            decoration: const InputDecoration(
+                              labelText: '6-Digit SMS OTP',
+                              prefixIcon: Icon(Icons.sms_outlined),
+                              counterText: '',
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          _primaryBtn('Verify OTP', _verifyOtp),
+                          TextButton(
+                            onPressed: _busy ? null : _sendOtp,
+                            child: const Text('Resend OTP'),
+                          ),
+                        ] else if (_step == _AuthStep.setupPin) ...[
+                          const Text(
+                            'Create your 6-digit Quick PIN for future logins.',
+                            textAlign: TextAlign.center,
+                            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: Color(0xFF0F172A)),
+                          ),
+                          const SizedBox(height: 12),
+                          TextField(
+                            controller: _newPinCtrl,
+                            keyboardType: TextInputType.number,
+                            maxLength: 6,
+                            obscureText: true,
+                            onSubmitted: (_) => _saveNewPin(),
+                            decoration: const InputDecoration(
+                              labelText: 'New 6-Digit PIN',
+                              prefixIcon: Icon(Icons.lock_outline),
+                              counterText: '',
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          _primaryBtn('Save PIN & Continue', _saveNewPin),
+                        ] else if (_step == _AuthStep.email) ...[
                           TextField(
                             controller: _emailCtrl,
                             keyboardType: TextInputType.emailAddress,
@@ -147,42 +310,23 @@ class _LoginScreenState extends State<LoginScreen> {
                           const SizedBox(height: 12),
                           TextField(
                             controller: _passCtrl,
-                            obscureText: _obscure,
-                            onSubmitted: (_) => _submit(),
-                            decoration: InputDecoration(
-                              labelText: 'Password',
-                              prefixIcon: const Icon(Icons.lock_outline),
-                              suffixIcon: IconButton(
-                                icon: Icon(_obscure ? Icons.visibility : Icons.visibility_off),
-                                onPressed: () => setState(() => _obscure = !_obscure),
-                              ),
-                            ),
-                          ),
-                        ] else ...[
-                          TextField(
-                            controller: _tokenCtrl,
-                            decoration: const InputDecoration(
-                              labelText: 'QR Link or Access Token',
-                              hintText: 'https://.../u/TOKEN or TOKEN',
-                              prefixIcon: Icon(Icons.link),
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                          TextField(
-                            controller: _pinCtrl,
-                            keyboardType: TextInputType.number,
-                            maxLength: 4,
                             obscureText: true,
-                            onSubmitted: (_) => _submit(),
+                            onSubmitted: (_) => _emailLogin(),
                             decoration: const InputDecoration(
-                              labelText: '4-Digit PIN',
-                              prefixIcon: Icon(Icons.pin_outlined),
-                              counterText: '',
+                              labelText: 'Password',
+                              prefixIcon: Icon(Icons.lock_outline),
                             ),
+                          ),
+                          const SizedBox(height: 14),
+                          _primaryBtn('Sign In', _emailLogin),
+                          TextButton(
+                            onPressed: () => setState(() { _step = _AuthStep.phone; _error = null; }),
+                            child: const Text('← Back to Phone Login'),
                           ),
                         ],
+
                         if (_error != null) ...[
-                          const SizedBox(height: 12),
+                          const SizedBox(height: 10),
                           Container(
                             width: double.infinity,
                             padding: const EdgeInsets.all(10),
@@ -191,38 +335,9 @@ class _LoginScreenState extends State<LoginScreen> {
                               borderRadius: BorderRadius.circular(10),
                               border: Border.all(color: const Color(0xFFFECDD3)),
                             ),
-                            child: Text(
-                              _error!,
-                              style: const TextStyle(color: Color(0xFFBE123C), fontSize: 12.5),
-                            ),
+                            child: Text(_error!, style: const TextStyle(color: Color(0xFFBE123C), fontSize: 12.5)),
                           ),
                         ],
-                        const SizedBox(height: 18),
-                        SizedBox(
-                          width: double.infinity,
-                          height: 48,
-                          child: FilledButton(
-                            onPressed: _busy ? null : _submit,
-                            style: FilledButton.styleFrom(
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                            ),
-                            child: _busy
-                                ? const SizedBox(
-                                    width: 20,
-                                    height: 20,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                      color: Colors.white,
-                                    ),
-                                  )
-                                : Text(
-                                    _isStaffMode ? 'Sign In with PIN' : 'Sign In',
-                                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-                                  ),
-                          ),
-                        ),
                       ],
                     ),
                   ),
@@ -234,4 +349,22 @@ class _LoginScreenState extends State<LoginScreen> {
       ),
     );
   }
+
+  Widget _primaryBtn(String label, VoidCallback onTap) => SizedBox(
+        width: double.infinity,
+        height: 48,
+        child: FilledButton(
+          onPressed: _busy ? null : onTap,
+          style: FilledButton.styleFrom(
+            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+          child: _busy
+              ? const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                )
+              : Text(label, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700)),
+        ),
+      );
 }

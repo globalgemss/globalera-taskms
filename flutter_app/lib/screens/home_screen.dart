@@ -3,6 +3,7 @@ import '../services/api.dart';
 import 'chat_screen.dart';
 import 'notes_screen.dart';
 import 'payroll_screen.dart';
+import 'projects_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   final ValueChanged<int> onNavigate;
@@ -189,6 +190,13 @@ class _HomeScreenState extends State<HomeScreen> {
               spacing: 8,
               runSpacing: 8,
               children: [
+                ActionChip(
+                  avatar: const Icon(Icons.workspaces_outline, size: 16),
+                  label: const Text('Projects'),
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => const ProjectsScreen()),
+                  ),
+                ),
                 ActionChip(
                   avatar: const Icon(Icons.chat_bubble_outline, size: 16),
                   label: const Text('Team Chat'),

@@ -5,15 +5,24 @@ import 'package:shared_preferences/shared_preferences.dart';
 class TaskMsApi {
   static const String baseUrl =
       'https://globalera-taskms.globaleramultiservice.workers.dev';
+  static const String appVersion = '2.0.0';
+  static const int appBuildNumber = 2;
+
   static const _tokenKey = 'taskms_jwt_token';
   static const _profileKey = 'taskms_profile_json';
+  static const _themeKey = 'taskms_material_theme_idx';
+  static const _lastPhoneKey = 'taskms_last_phone';
 
   static String? token;
   static Map<String, dynamic>? profile;
+  static int themeIndex = 0;
+  static String lastPhone = '';
 
   static Future<void> restore() async {
     final prefs = await SharedPreferences.getInstance();
     token = prefs.getString(_tokenKey);
+    themeIndex = prefs.getInt(_themeKey) ?? 0;
+    lastPhone = prefs.getString(_lastPhoneKey) ?? '';
     final raw = prefs.getString(_profileKey);
     if (raw != null && raw.isNotEmpty) {
       try {
@@ -24,15 +33,26 @@ class TaskMsApi {
     }
   }
 
+  static Future<void> setThemeIndex(int idx) async {
+    themeIndex = idx;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(_themeKey, idx);
+  }
+
   static Future<void> _saveSession(
     String accessToken,
-    Map<String, dynamic> prof,
-  ) async {
+    Map<String, dynamic> prof, {
+    String? phone,
+  }) async {
     token = accessToken;
     profile = prof;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_tokenKey, accessToken);
     await prefs.setString(_profileKey, jsonEncode(prof));
+    if (phone != null && phone.isNotEmpty) {
+      lastPhone = phone;
+      await prefs.setString(_lastPhoneKey, phone);
+    }
   }
 
   static Future<void> logout() async {
@@ -58,6 +78,75 @@ class TaskMsApi {
   static String get orgName =>
       (profile?['organization']?['name'] ?? 'Global Era TaskMS').toString();
 
+  // ---- Unified Phone Auth (Aakash SMS OTP + 6-digit PIN) ----
+  static Future<Map<String, dynamic>> checkPhone(String phone) async {
+    final res = await http.post(
+      Uri.parse('$baseUrl/api/auth/phone/check'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'phone': phone.trim()}),
+    );
+    return _decode(res);
+  }
+
+  static Future<Map<String, dynamic>> requestPhoneOtp(String phone) async {
+    final res = await http.post(
+      Uri.parse('$baseUrl/api/auth/phone/request-otp'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'phone': phone.trim()}),
+    );
+    return _decode(res);
+  }
+
+  static Future<Map<String, dynamic>> verifyPhoneOtp(
+    String phone,
+    String otp,
+  ) async {
+    final res = await http.post(
+      Uri.parse('$baseUrl/api/auth/phone/verify-otp'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'phone': phone.trim(), 'otp': otp.trim()}),
+    );
+    final data = _decode(res);
+    final accessToken = data['session']?['access_token']?.toString() ?? '';
+    final prof = (data['profile'] as Map<String, dynamic>?) ?? {};
+    if (accessToken.isEmpty) throw Exception('OTP verification failed');
+    await _saveSession(accessToken, prof, phone: phone.trim());
+    return data;
+  }
+
+  static Future<Map<String, dynamic>> loginWithAppPin(
+    String phone,
+    String pin,
+  ) async {
+    final res = await http.post(
+      Uri.parse('$baseUrl/api/auth/phone/pin-login'),
+      headers: {'Content-Type': 'application/json'},
+      body: jsonEncode({'phone': phone.trim(), 'pin': pin.trim()}),
+    );
+    final data = _decode(res);
+    final accessToken = data['session']?['access_token']?.toString() ?? '';
+    final prof = (data['profile'] as Map<String, dynamic>?) ?? {};
+    if (accessToken.isEmpty) throw Exception('PIN login failed');
+    await _saveSession(accessToken, prof, phone: phone.trim());
+    return prof;
+  }
+
+  static Future<void> setAppPin(String pin) async {
+    final res = await http.post(
+      Uri.parse('$baseUrl/api/auth/phone/set-pin'),
+      headers: _headers(),
+      body: jsonEncode({'pin': pin.trim()}),
+    );
+    _decode(res);
+  }
+
+  // ---- OTA Update Check ----
+  static Future<Map<String, dynamic>> checkOtaUpdate() async {
+    final res = await http.get(Uri.parse('$baseUrl/api/app/version'));
+    return _decode(res);
+  }
+
+  // ---- Email + Password Fallback ----
   static Future<Map<String, dynamic>> login(
     String email,
     String password,
@@ -71,28 +160,6 @@ class TaskMsApi {
     final accessToken = data['session']?['access_token']?.toString() ?? '';
     final prof = (data['profile'] as Map<String, dynamic>?) ?? {};
     if (accessToken.isEmpty) throw Exception('Login failed: no token received');
-    await _saveSession(accessToken, prof);
-    return prof;
-  }
-
-  static Future<Map<String, dynamic>> staffLogin(
-    String rawToken,
-    String pin,
-  ) async {
-    // Support pasting full URL (https://.../u/TOKEN) or raw token
-    var clean = rawToken.trim();
-    if (clean.contains('/u/')) {
-      clean = clean.split('/u/').last.split('?').first.split('#').first;
-    }
-    final res = await http.post(
-      Uri.parse('$baseUrl/api/staff-auth'),
-      headers: {'Content-Type': 'application/json'},
-      body: jsonEncode({'token': clean, 'pin': pin.trim()}),
-    );
-    final data = _decode(res);
-    final accessToken = data['session']?['access_token']?.toString() ?? '';
-    final prof = (data['profile'] as Map<String, dynamic>?) ?? {};
-    if (accessToken.isEmpty) throw Exception('Staff login failed');
     await _saveSession(accessToken, prof);
     return prof;
   }
