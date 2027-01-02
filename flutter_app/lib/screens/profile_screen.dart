@@ -5,6 +5,7 @@ import 'chat_screen.dart';
 import 'notes_screen.dart';
 import 'payroll_screen.dart';
 import 'projects_screen.dart';
+import 'super_admin_screen.dart';
 
 class ProfileScreen extends StatelessWidget {
   final VoidCallback onLogout;
@@ -123,6 +124,19 @@ class ProfileScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 14),
+          if (TaskMsApi.isSuperAdmin) ...[
+            Card(
+              color: const Color(0xFF142B4C),
+              child: ListTile(
+                leading: const Icon(Icons.admin_panel_settings, color: Colors.amber),
+                title: const Text('Super Admin Console', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800)),
+                subtitle: const Text('Companies, 9 Quotas, 15 Modules & Global Users', style: TextStyle(color: Colors.white70, fontSize: 12)),
+                trailing: const Icon(Icons.chevron_right, color: Colors.white),
+                onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const SuperAdminScreen())),
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
           // 4 Material Themes
           Card(
             child: Padding(

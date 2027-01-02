@@ -107,6 +107,18 @@ export async function callGemini(
   if (!env.GEMINI_API_KEY) {
     throw new Error('GEMINI_API_KEY secret is not configured in Cloudflare Worker.')
   }
+  const orgRow = await env.DB.prepare('SELECT ai_enabled, ai_monthly_limit FROM taskms_organizations WHERE id=?')
+    .bind(orgId).first<{ ai_enabled: number; ai_monthly_limit: number }>()
+  if (orgRow && !orgRow.ai_enabled) {
+    throw new Error('AI Assistant is disabled for this organization. Contact Super Admin.')
+  }
+  const monthStart = new Date().toISOString().slice(0, 7) + '-01T00:00:00.000Z'
+  const aiUsed = await env.DB.prepare(
+    "SELECT COUNT(*) as c FROM taskms_ai_logs WHERE org_id=? AND status='ok' AND created_at >= ?"
+  ).bind(orgId, monthStart).first<{ c: number }>()
+  if (orgRow && (aiUsed?.c ?? 0) >= (orgRow.ai_monthly_limit ?? 50)) {
+    throw new Error(`Monthly AI limit reached (${aiUsed?.c ?? 0}/${orgRow.ai_monthly_limit}). Contact Super Admin to upgrade.`)
+  }
   const models = env.GEMINI_MODEL ? [env.GEMINI_MODEL, ...DEFAULT_GEMINI_MODELS] : DEFAULT_GEMINI_MODELS
   const ts = nowIso()
   let lastError = 'timeout'

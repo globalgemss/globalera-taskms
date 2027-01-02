@@ -535,16 +535,22 @@ async function handleAuth(req: Request, env: Env, sub: string): Promise<Response
       profile.department_id
         ? env.DB.prepare('SELECT name FROM taskms_departments WHERE id = ?').bind(profile.department_id).first<{ name: string }>()
         : Promise.resolve(null),
-      env.DB.prepare('SELECT id, code, name, logo_url, plan, status, max_users, sms_monthly_limit, sms_enabled, sms_on_leave, sms_on_urgent_task, ai_enabled, duty_start_time, duty_end_time, weekly_off_days FROM taskms_organizations WHERE id=?')
+      env.DB.prepare('SELECT id, code, name, logo_url, plan, status, max_users, max_workspaces, max_projects, max_storage_mb, max_file_size_mb, sms_monthly_limit, ai_monthly_limit, max_biometric_devices, max_office_locations, sms_enabled, sms_on_leave, sms_on_urgent_task, ai_enabled, features_json, duty_start_time, duty_end_time, weekly_off_days, expires_at FROM taskms_organizations WHERE id=?')
         .bind(orgId).first<Record<string, unknown>>(),
     ])
+    const normOrg = org ? normalizeRow(org) : null
+    if (normOrg) {
+      let parsedFeatures: Record<string, boolean> = {}
+      try { parsedFeatures = JSON.parse(String(org?.features_json || '{}')) as Record<string, boolean> } catch { parsedFeatures = {} }
+      ;(normOrg as Record<string, unknown>).features = parsedFeatures
+    }
     return json({
       user: { id: profile.id, email: profile.email, role: profile.role },
       profile: {
         ...sanitizeProfile(profile),
         is_super_admin: Number(profile.is_super_admin) === 1,
         departments: dept || null,
-        organization: org ? normalizeRow(org) : null,
+        organization: normOrg,
       },
     }, 200, req)
   }
@@ -984,7 +990,7 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const orgId = profile.org_id || 'org-global-era'
       const org = await env.DB.prepare('SELECT max_users FROM taskms_organizations WHERE id=?').bind(orgId).first<{ max_users: number }>()
       const curCount = await env.DB.prepare('SELECT COUNT(*) as c FROM taskms_profiles WHERE org_id=?').bind(orgId).first<{ c: number }>()
-      if (org && (curCount?.c ?? 0) >= org.max_users) throw new Error(`Company user limit reached (${org.max_users}). Contact platform Super Admin to upgrade.`)
+      if (org && Number(profile.is_super_admin) !== 1 && (curCount?.c ?? 0) >= org.max_users) throw new Error(`User limit reached (${curCount?.c ?? 0}/${org.max_users}). Contact Super Admin to upgrade.`)
       const dutyStart = /^\d{2}:\d{2}$/.test(String(body.duty_start_time || '')) ? String(body.duty_start_time) : null
       const dutyEnd = /^\d{2}:\d{2}$/.test(String(body.duty_end_time || '')) ? String(body.duty_end_time) : null
       const weeklyOff = Object.hasOwn(body, 'weekly_off_days') ? safeText(body.weekly_off_days, 20).replace(/[^0-6,]/g, '') : null
@@ -1451,6 +1457,11 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const id = crypto.randomUUID()
       const project_no = await nextCode(env, 'project_no', 'PRJ')
       const orgId = profile.org_id || 'org-global-era'
+      const orgPrj = await env.DB.prepare('SELECT max_projects FROM taskms_organizations WHERE id=?').bind(orgId).first<{ max_projects: number }>()
+      const curPrj = await env.DB.prepare('SELECT COUNT(*) as c FROM taskms_projects WHERE org_id=?').bind(orgId).first<{ c: number }>()
+      if (orgPrj && Number(profile.is_super_admin) !== 1 && (curPrj?.c ?? 0) >= (orgPrj.max_projects ?? 5)) {
+        throw new Error(`Project limit reached (${curPrj?.c ?? 0}/${orgPrj.max_projects}). Contact Super Admin to upgrade.`)
+      }
       await env.DB.prepare("INSERT INTO taskms_projects (id, org_id, unit_id, project_no, name, description, status, manager_id, created_at, updated_at) VALUES (?,?,?,?,?,?,'Active',?,?,?)")
         .bind(id, orgId, unitId, project_no, name, safeText(body.description, 1500) || null, body.manager_id || myId, ts, ts).run()
       return json({ project: { id, project_no, name } }, 200, req)
@@ -1489,6 +1500,11 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
       const code = safeText(body.code, 40).toUpperCase().replace(/[^A-Z0-9_]/g, '_')
       const color = /^#[a-f0-9]{6}$/i.test(String(body.color)) ? String(body.color) : '#2463eb'
       const orgId = profile.org_id || 'org-global-era'
+      const orgWs = await env.DB.prepare('SELECT max_workspaces FROM taskms_organizations WHERE id=?').bind(orgId).first<{ max_workspaces: number }>()
+      const curWs = await env.DB.prepare('SELECT COUNT(*) as c FROM taskms_business_units WHERE org_id=?').bind(orgId).first<{ c: number }>()
+      if (orgWs && Number(profile.is_super_admin) !== 1 && (curWs?.c ?? 0) >= (orgWs.max_workspaces ?? 2)) {
+        throw new Error(`Workspace limit reached (${curWs?.c ?? 0}/${orgWs.max_workspaces}). Contact Super Admin to upgrade.`)
+      }
       await env.DB.batch([
         env.DB.prepare("INSERT INTO taskms_business_units (id, org_id, code, name, description, color, status, created_at, updated_at) VALUES (?,?,?,?,?,?,'Active',?,?)")
           .bind(id, orgId, code, name, safeText(body.description, 1000) || null, color, ts, ts),
@@ -1735,6 +1751,11 @@ async function handleTaskApi(req: Request, env: Env): Promise<Response> {
     case 'create_biometric_device': {
       adminOnly()
       const orgId = profile.org_id || 'org-global-era'
+      const orgBio = await env.DB.prepare('SELECT max_biometric_devices FROM taskms_organizations WHERE id=?').bind(orgId).first<{ max_biometric_devices: number }>()
+      const curBio = await env.DB.prepare('SELECT COUNT(*) as c FROM taskms_biometric_devices WHERE org_id=?').bind(orgId).first<{ c: number }>()
+      if (orgBio && Number(profile.is_super_admin) !== 1 && (curBio?.c ?? 0) >= (orgBio.max_biometric_devices ?? 1)) {
+        throw new Error(`Biometric device limit reached (${curBio?.c ?? 0}/${orgBio.max_biometric_devices}). Contact Super Admin to upgrade.`)
+      }
       const unitId = await mustUnit(body.unit_id)
       const name = safeText(body.name, 120)
       const serialNo = safeText(body.serial_no, 80).toUpperCase().replace(/[^A-Z0-9_-]/g, '')
@@ -1949,21 +1970,45 @@ Messages: ${JSON.stringify(list)}`
     // ========== SUPER ADMIN (MULTI-TENANT SAAS) ==========
     case 'sa_stats': {
       if (Number(profile.is_super_admin) !== 1) throw new Error('Super Admin access required')
-      const [orgs, users, tasks, smsMonth] = await Promise.all([
-        env.DB.prepare('SELECT id, code, name, plan, status, max_users, sms_monthly_limit, sms_enabled, sms_on_leave, sms_on_urgent_task, ai_enabled, expires_at, created_at FROM taskms_organizations ORDER BY created_at DESC').all<Record<string, unknown>>(),
+      const monthStart = new Date().toISOString().slice(0, 7) + '-01T00:00:00.000Z'
+      const [orgs, users, units, projects, tasks, smsMonth, aiMonth, storageRows, bioRows, locRows] = await Promise.all([
+        env.DB.prepare('SELECT id, code, name, plan, status, max_users, max_workspaces, max_projects, max_storage_mb, max_file_size_mb, sms_monthly_limit, ai_monthly_limit, max_biometric_devices, max_office_locations, sms_enabled, sms_on_leave, sms_on_urgent_task, ai_enabled, features_json, expires_at, created_at FROM taskms_organizations ORDER BY created_at DESC').all<Record<string, unknown>>(),
         env.DB.prepare('SELECT org_id, COUNT(*) as c FROM taskms_profiles GROUP BY org_id').all<{ org_id: string; c: number }>(),
+        env.DB.prepare('SELECT org_id, COUNT(*) as c FROM taskms_business_units GROUP BY org_id').all<{ org_id: string; c: number }>(),
+        env.DB.prepare('SELECT org_id, COUNT(*) as c FROM taskms_projects GROUP BY org_id').all<{ org_id: string; c: number }>(),
         env.DB.prepare('SELECT org_id, COUNT(*) as c FROM taskms_tasks GROUP BY org_id').all<{ org_id: string; c: number }>(),
-        env.DB.prepare("SELECT org_id, COUNT(*) as c FROM taskms_sms_logs WHERE status='sent' AND created_at >= ? GROUP BY org_id").bind(new Date().toISOString().slice(0, 7) + '-01T00:00:00.000Z').all<{ org_id: string; c: number }>(),
+        env.DB.prepare("SELECT org_id, COUNT(*) as c FROM taskms_sms_logs WHERE status='sent' AND created_at >= ? GROUP BY org_id").bind(monthStart).all<{ org_id: string; c: number }>(),
+        env.DB.prepare("SELECT org_id, COUNT(*) as c FROM taskms_ai_logs WHERE status='ok' AND created_at >= ? GROUP BY org_id").bind(monthStart).all<{ org_id: string; c: number }>(),
+        env.DB.prepare('SELECT org_id, COALESCE(SUM(size_bytes), 0) as s FROM taskms_drive_files WHERE deleted_at IS NULL GROUP BY org_id').all<{ org_id: string; s: number }>(),
+        env.DB.prepare('SELECT org_id, COUNT(*) as c FROM taskms_biometric_devices GROUP BY org_id').all<{ org_id: string; c: number }>(),
+        env.DB.prepare('SELECT org_id, COUNT(*) as c FROM taskms_org_locations GROUP BY org_id').all<{ org_id: string; c: number }>(),
       ])
       const uMap = new Map((users.results || []).map((x) => [x.org_id, x.c]))
+      const wMap = new Map((units.results || []).map((x) => [x.org_id, x.c]))
+      const pMap = new Map((projects.results || []).map((x) => [x.org_id, x.c]))
       const tMap = new Map((tasks.results || []).map((x) => [x.org_id, x.c]))
       const sMap = new Map((smsMonth.results || []).map((x) => [x.org_id, x.c]))
-      const list = (orgs.results || []).map((o) => ({
-        ...normalizeRow(o),
-        user_count: uMap.get(String(o.id)) || 0,
-        task_count: tMap.get(String(o.id)) || 0,
-        sms_used_month: sMap.get(String(o.id)) || 0,
-      }))
+      const aMap = new Map((aiMonth.results || []).map((x) => [x.org_id, x.c]))
+      const stMap = new Map((storageRows.results || []).map((x) => [x.org_id, x.s]))
+      const bMap = new Map((bioRows.results || []).map((x) => [x.org_id, x.c]))
+      const lMap = new Map((locRows.results || []).map((x) => [x.org_id, x.c]))
+      const list = (orgs.results || []).map((o) => {
+        let features: Record<string, boolean> = {}
+        try { features = JSON.parse(String(o.features_json || '{}')) as Record<string, boolean> } catch { features = {} }
+        return {
+          ...normalizeRow(o),
+          features,
+          user_count: uMap.get(String(o.id)) || 0,
+          workspace_count: wMap.get(String(o.id)) || 0,
+          project_count: pMap.get(String(o.id)) || 0,
+          task_count: tMap.get(String(o.id)) || 0,
+          sms_used_month: sMap.get(String(o.id)) || 0,
+          ai_used_month: aMap.get(String(o.id)) || 0,
+          storage_used_mb: Math.round(((stMap.get(String(o.id)) || 0) / 1048576) * 10) / 10,
+          biometric_count: bMap.get(String(o.id)) || 0,
+          location_count: lMap.get(String(o.id)) || 0,
+        }
+      })
       return json({
         organizations: list,
         integrations: {
@@ -1987,8 +2032,16 @@ Messages: ${JSON.stringify(list)}`
       const adminEmail = safeText(body.admin_email, 254).toLowerCase()
       const adminName = safeText(body.admin_name, 120) || `${name} Admin`
       const plan = ['Trial', 'Basic', 'Pro', 'Enterprise'].includes(String(body.plan)) ? String(body.plan) : 'Trial'
-      const maxUsers = Math.max(5, Math.min(2000, Math.trunc(Number(body.max_users) || 25)))
-      const smsLimit = Math.max(0, Math.min(50000, Math.trunc(Number(body.sms_monthly_limit) || 100)))
+      const maxUsers = Math.max(1, Math.min(2000, Math.trunc(Number(body.max_users) || 5)))
+      const maxWorkspaces = Math.max(1, Math.min(200, Math.trunc(Number(body.max_workspaces) || 2)))
+      const maxProjects = Math.max(1, Math.min(1000, Math.trunc(Number(body.max_projects) || 5)))
+      const maxStorageMb = Math.max(10, Math.min(100000, Math.trunc(Number(body.max_storage_mb) || 100)))
+      const maxFileSizeMb = Math.max(1, Math.min(200, Math.trunc(Number(body.max_file_size_mb) || 10)))
+      const smsLimit = Math.max(0, Math.min(50000, Math.trunc(Number(body.sms_monthly_limit) ?? 50)))
+      const aiLimit = Math.max(0, Math.min(50000, Math.trunc(Number(body.ai_monthly_limit) ?? 50)))
+      const maxBio = Math.max(0, Math.min(100, Math.trunc(Number(body.max_biometric_devices) ?? 1)))
+      const maxLoc = Math.max(0, Math.min(100, Math.trunc(Number(body.max_office_locations) ?? 1)))
+      const featuresJson = body.features && typeof body.features === 'object' ? JSON.stringify(body.features) : '{}'
       if (name.length < 2 || code.length < 2) throw new Error('Company name and code are required')
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminEmail)) throw new Error('Valid Company Admin email is required')
 
@@ -2003,8 +2056,8 @@ Messages: ${JSON.stringify(list)}`
 
       await env.DB.batch([
         env.DB.prepare(
-          "INSERT INTO taskms_organizations (id, code, name, plan, status, max_users, sms_monthly_limit, created_at, updated_at) VALUES (?,?,?,?,'Active',?,?,?,?)"
-        ).bind(orgId, code, name, plan, maxUsers, smsLimit, ts, ts),
+          "INSERT INTO taskms_organizations (id, code, name, plan, status, max_users, max_workspaces, max_projects, max_storage_mb, max_file_size_mb, sms_monthly_limit, ai_monthly_limit, max_biometric_devices, max_office_locations, features_json, created_at, updated_at) VALUES (?,?,?,?,'Active',?,?,?,?,?,?,?,?,?,?,?,?)"
+        ).bind(orgId, code, name, plan, maxUsers, maxWorkspaces, maxProjects, maxStorageMb, maxFileSizeMb, smsLimit, aiLimit, maxBio, maxLoc, featuresJson, ts, ts),
         env.DB.prepare(
           "INSERT INTO taskms_business_units (id, org_id, code, name, description, color, status, created_at, updated_at) VALUES (?,?,?,?,?,'#2463eb','Active',?,?)"
         ).bind(unitId, orgId, `${code}_HQ`, 'Head Office', `Primary branch for ${name}`, ts, ts),
@@ -2032,12 +2085,22 @@ Messages: ${JSON.stringify(list)}`
       if (!orgId) throw new Error('org_id is required')
       const sets: string[] = []
       const params: unknown[] = []
-      for (const k of ['name', 'plan', 'status', 'max_users', 'sms_monthly_limit', 'sms_enabled', 'ai_enabled', 'expires_at']) {
+      const quotaCols = ['max_users', 'max_workspaces', 'max_projects', 'max_storage_mb', 'max_file_size_mb', 'sms_monthly_limit', 'ai_monthly_limit', 'max_biometric_devices', 'max_office_locations']
+      for (const k of ['name', 'plan', 'status', 'expires_at', 'sms_enabled', 'ai_enabled', ...quotaCols]) {
         if (Object.hasOwn(body, k)) {
-          const val = (k === 'sms_enabled' || k === 'ai_enabled') ? (body[k] ? 1 : 0) : body[k]
+          let val: unknown = body[k]
+          if (k === 'sms_enabled' || k === 'ai_enabled') val = body[k] ? 1 : 0
+          else if (quotaCols.includes(k)) val = Math.max(0, Math.trunc(Number(body[k]) || 0))
           sets.push(`${k}=?`)
           params.push(val === '' ? null : val)
         }
+      }
+      if (Object.hasOwn(body, 'features') && body.features && typeof body.features === 'object') {
+        sets.push('features_json=?')
+        params.push(JSON.stringify(body.features))
+      } else if (Object.hasOwn(body, 'features_json')) {
+        sets.push('features_json=?')
+        params.push(String(body.features_json || '{}'))
       }
       if (sets.length) {
         sets.push('updated_at=?')
@@ -2045,6 +2108,102 @@ Messages: ${JSON.stringify(list)}`
         await env.DB.prepare(`UPDATE taskms_organizations SET ${sets.join(', ')} WHERE id=?`).bind(...params).run()
       }
       await addAudit(env, myId, 'ORG_UPDATED', 'organization', orgId, { keys: Object.keys(body) })
+      return json({ success: true }, 200, req)
+    }
+    case 'sa_list_users': {
+      if (Number(profile.is_super_admin) !== 1) throw new Error('Super Admin access required')
+      const res = await env.DB.prepare(
+        `SELECT p.id, p.org_id, o.name as org_name, o.code as org_code, p.user_code, p.full_name, p.email, p.phone, p.role, p.is_super_admin, p.status,
+                CASE WHEN p.app_pin_hash IS NOT NULL AND p.app_pin_salt IS NOT NULL THEN 1 ELSE 0 END as has_pin,
+                p.created_at
+         FROM taskms_profiles p
+         LEFT JOIN taskms_organizations o ON o.id = p.org_id
+         ORDER BY p.is_super_admin DESC, o.name ASC, p.created_at DESC`
+      ).all<Record<string, unknown>>()
+      return json({ users: (res.results || []).map((u) => ({ ...normalizeRow(u), has_pin: Number(u.has_pin) === 1, is_super_admin: Number(u.is_super_admin) === 1 })) }, 200, req)
+    }
+    case 'sa_create_user': {
+      if (Number(profile.is_super_admin) !== 1) throw new Error('Super Admin access required')
+      const orgId = String(body.org_id || 'org-global-era')
+      const fullName = safeText(body.full_name, 120)
+      const role = ['admin', 'manager', 'staff'].includes(String(body.role)) ? String(body.role) : 'staff'
+      const email = safeText(body.email, 254).toLowerCase() || `user-${randHex(6)}@example.invalid`
+      const phone = safeText(body.phone, 30) || null
+      if (fullName.length < 2) throw new Error('Full name is required')
+      const newId = crypto.randomUUID()
+      const userCode = await nextCode(env, 'user_code', 'EMP')
+      const tempPassword = 'TaskMS#' + (1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 9000)) + '!' + randHex(2).toUpperCase()
+      const salt = randHex(18)
+      const hash = await pbkdf2Hash(tempPassword, salt)
+      const hq = await env.DB.prepare("SELECT id FROM taskms_business_units WHERE org_id=? ORDER BY created_at ASC LIMIT 1").bind(orgId).first<{ id: string }>()
+      await env.DB.batch([
+        env.DB.prepare(
+          `INSERT INTO taskms_profiles (id, org_id, is_super_admin, user_code, full_name, email, password_hash, password_salt, phone, designation, role, status, created_at, updated_at)
+           VALUES (?,?,0,?,?,?,?,?,?,?,?, 'Active',?,?)`
+        ).bind(newId, orgId, userCode, fullName, email, hash, salt, phone, safeText(body.designation, 80) || (role === 'admin' ? 'Company Admin' : role === 'manager' ? 'Manager' : 'Staff'), role, ts, ts),
+        ...(hq ? [env.DB.prepare("INSERT OR IGNORE INTO taskms_unit_memberships (id, unit_id, user_id, role, status, created_at) VALUES (?,?,?,?,'Active',?)")
+          .bind(crypto.randomUUID(), hq.id, newId, role === 'admin' ? 'unit_admin' : role === 'manager' ? 'manager' : 'staff', ts)] : []),
+      ])
+      await addAudit(env, myId, 'SA_USER_CREATED', 'user', newId, { orgId, role, email, phone })
+      return json({ user: { id: newId, user_code: userCode, full_name: fullName, email, phone, role, org_id: orgId }, temporary_password: tempPassword }, 200, req)
+    }
+    case 'sa_update_user': {
+      if (Number(profile.is_super_admin) !== 1) throw new Error('Super Admin access required')
+      const uid = String(body.user_id || '')
+      if (!uid) throw new Error('user_id is required')
+      const sets: string[] = []
+      const params: unknown[] = []
+      if (Object.hasOwn(body, 'status') && ['Active', 'Inactive'].includes(String(body.status))) {
+        sets.push('status=?'); params.push(String(body.status))
+      }
+      if (Object.hasOwn(body, 'role') && ['admin', 'manager', 'staff'].includes(String(body.role))) {
+        sets.push('role=?'); params.push(String(body.role))
+      }
+      if (Object.hasOwn(body, 'phone')) { sets.push('phone=?'); params.push(safeText(body.phone, 30) || null) }
+      if (Object.hasOwn(body, 'full_name') && safeText(body.full_name, 120).length >= 2) { sets.push('full_name=?'); params.push(safeText(body.full_name, 120)) }
+      if (body.reset_pin) { sets.push('app_pin_hash=NULL', 'app_pin_salt=NULL') }
+      let tempPassword: string | null = null
+      if (body.reset_password) {
+        tempPassword = 'TaskMS#' + (1000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 9000)) + '!' + randHex(2).toUpperCase()
+        const salt = randHex(18)
+        const hash = await pbkdf2Hash(tempPassword, salt)
+        sets.push('password_hash=?', 'password_salt=?'); params.push(hash, salt)
+      }
+      if (sets.length) {
+        sets.push('updated_at=?'); params.push(ts, uid)
+        await env.DB.prepare(`UPDATE taskms_profiles SET ${sets.join(', ')} WHERE id=?`).bind(...params).run()
+      }
+      await addAudit(env, myId, 'SA_USER_UPDATED', 'user', uid, { keys: Object.keys(body) })
+      return json({ success: true, ...(tempPassword ? { temporary_password: tempPassword } : {}) }, 200, req)
+    }
+    // ========== MULTI-BRANCH OFFICE GPS LOCATIONS ==========
+    case 'list_org_locations': {
+      const orgId = (Number(profile.is_super_admin) === 1 && body.org_id) ? String(body.org_id) : (profile.org_id || 'org-global-era')
+      const res = await env.DB.prepare('SELECT * FROM taskms_org_locations WHERE org_id=? ORDER BY created_at DESC').bind(orgId).all()
+      return json({ locations: (res.results || []).map((r) => normalizeRow(r as Record<string, unknown>)) }, 200, req)
+    }
+    case 'create_org_location': {
+      adminOnly()
+      const orgId = profile.org_id || 'org-global-era'
+      const orgLoc = await env.DB.prepare('SELECT max_office_locations FROM taskms_organizations WHERE id=?').bind(orgId).first<{ max_office_locations: number }>()
+      const curLoc = await env.DB.prepare('SELECT COUNT(*) as c FROM taskms_org_locations WHERE org_id=?').bind(orgId).first<{ c: number }>()
+      if (orgLoc && Number(profile.is_super_admin) !== 1 && (curLoc?.c ?? 0) >= (orgLoc.max_office_locations ?? 1)) {
+        throw new Error(`Office location limit reached (${curLoc?.c ?? 0}/${orgLoc.max_office_locations}). Contact Super Admin to upgrade.`)
+      }
+      const name = safeText(body.name, 120)
+      const lat = Number(body.lat)
+      const lng = Number(body.lng)
+      const radiusM = Math.max(20, Math.min(5000, Math.trunc(Number(body.radius_m) || 120)))
+      if (name.length < 2 || !Number.isFinite(lat) || !Number.isFinite(lng)) throw new Error('Valid location name, latitude and longitude required')
+      const id = crypto.randomUUID()
+      await env.DB.prepare('INSERT INTO taskms_org_locations (id, org_id, name, address, lat, lng, radius_m, is_active, created_by, created_at) VALUES (?,?,?,?,?,?,?,1,?,?)')
+        .bind(id, orgId, name, safeText(body.address, 250) || null, lat, lng, radiusM, myId, ts).run()
+      return json({ location: { id, name, lat, lng, radius_m: radiusM } }, 200, req)
+    }
+    case 'delete_org_location': {
+      adminOnly()
+      const orgId = profile.org_id || 'org-global-era'
+      await env.DB.prepare('DELETE FROM taskms_org_locations WHERE id=? AND org_id=?').bind(String(body.location_id || ''), orgId).run()
       return json({ success: true }, 200, req)
     }
     // ========== ORG SMS SETTINGS & TEST ==========
@@ -2745,6 +2904,19 @@ Topic: """${topic}"""`
       }
       const fileUrl = safeText(body.file_url, 1000)
       if (!fileUrl || !isSafeUrl(fileUrl)) throw new Error('Valid uploaded file URL required')
+      const sizeBytes = Math.max(0, Number(body.size_bytes) || 0)
+      const orgSto = await env.DB.prepare('SELECT max_storage_mb, max_file_size_mb FROM taskms_organizations WHERE id=?').bind(orgId).first<{ max_storage_mb: number; max_file_size_mb: number }>()
+      if (orgSto && Number(profile.is_super_admin) !== 1) {
+        const maxFileMb = orgSto.max_file_size_mb ?? 10
+        if (sizeBytes > maxFileMb * 1024 * 1024) {
+          throw new Error(`File too large (max ${maxFileMb} MB per file). Contact Super Admin to increase limit.`)
+        }
+        const usedRow = await env.DB.prepare('SELECT COALESCE(SUM(size_bytes), 0) as s FROM taskms_drive_files WHERE org_id=? AND deleted_at IS NULL').bind(orgId).first<{ s: number }>()
+        const maxStoMb = orgSto.max_storage_mb ?? 100
+        if ((usedRow?.s ?? 0) + sizeBytes > maxStoMb * 1024 * 1024) {
+          throw new Error(`Storage limit reached (${Math.round((usedRow?.s ?? 0) / 1048576)}/${maxStoMb} MB). Contact Super Admin to upgrade.`)
+        }
+      }
       const id = crypto.randomUUID()
       await env.DB.prepare(
         'INSERT INTO taskms_drive_files (id, org_id, folder_id, name, file_url, mime_type, size_bytes, notes, is_starred, uploaded_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,0,?,?,?)'
@@ -2753,7 +2925,7 @@ Topic: """${topic}"""`
         safeText(body.name, 200) || 'Document',
         fileUrl,
         safeText(body.mime_type, 100) || null,
-        Math.max(0, Number(body.size_bytes) || 0),
+        sizeBytes,
         safeText(body.notes, 500) || null,
         myId, ts, ts
       ).run()

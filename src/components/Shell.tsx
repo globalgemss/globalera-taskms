@@ -10,37 +10,38 @@ import {NoticeBanner} from './NoticeBanner'
 import {FloatingChat} from './FloatingChat'
 import {useQueryClient,useQuery} from '@tanstack/react-query'
 import {useAuth} from '../lib/auth'
+import {hasOrgFeature,type OrgFeatureKey} from '../lib/types'
 import {useUnit} from '../lib/units'
 import {useNotifications} from '../lib/data'
 import {supabase,api} from '../lib/supabase'
 import {initials,when} from '../lib/utils'
 import {toast} from 'sonner'
 
-type NavItem={url:string;labelKey:I18nKey;icon:typeof LayoutDashboard;roles:string[];match?:string[]}
+type NavItem={url:string;labelKey:I18nKey;icon:typeof LayoutDashboard;roles:string[];match?:string[];feature?:OrgFeatureKey}
 
 const dailyMenu:NavItem[]=[
  {url:'/dashboard',labelKey:'nav.dashboard',icon:LayoutDashboard,roles:['admin','manager','staff']},
- {url:'/tasks',labelKey:'nav.tasks',icon:ListTodo,roles:['admin','manager','staff'],match:['/tasks','/work-updates','/followups']},
- {url:'/projects',labelKey:'nav.projects',icon:FolderKanban,roles:['admin','manager','staff'],match:['/projects']},
- {url:'/documents',labelKey:'nav.documents',icon:HardDrive,roles:['admin','manager','staff']},
- {url:'/notes',labelKey:'nav.notes',icon:StickyNote,roles:['admin','manager','staff']},
- {url:'/messages',labelKey:'nav.messages',icon:MessageSquare,roles:['admin','manager','staff']},
- {url:'/attendance',labelKey:'nav.attendance',icon:Fingerprint,roles:['admin','manager','staff'],match:['/attendance','/time']},
+ {url:'/tasks',labelKey:'nav.tasks',icon:ListTodo,roles:['admin','manager','staff'],match:['/tasks','/work-updates','/followups'],feature:'tasks_projects'},
+ {url:'/projects',labelKey:'nav.projects',icon:FolderKanban,roles:['admin','manager','staff'],match:['/projects'],feature:'tasks_projects'},
+ {url:'/documents',labelKey:'nav.documents',icon:HardDrive,roles:['admin','manager','staff'],feature:'document_drive'},
+ {url:'/notes',labelKey:'nav.notes',icon:StickyNote,roles:['admin','manager','staff'],feature:'notes_voice'},
+ {url:'/messages',labelKey:'nav.messages',icon:MessageSquare,roles:['admin','manager','staff'],feature:'team_chat'},
+ {url:'/attendance',labelKey:'nav.attendance',icon:Fingerprint,roles:['admin','manager','staff'],match:['/attendance','/time'],feature:'attendance_gps'},
 ]
 
 const planMenu:NavItem[]=[
- {url:'/calendar',labelKey:'nav.calendar',icon:CalendarDays,roles:['admin','manager','staff'],match:['/calendar','/planning','/holidays']},
- {url:'/notices',labelKey:'nav.notices',icon:Megaphone,roles:['admin','manager','staff']},
- {url:'/reports',labelKey:'nav.reports',icon:BarChart3,roles:['admin','manager']},
- {url:'/payroll',labelKey:'nav.payroll',icon:Wallet,roles:['admin']},
- {url:'/payroll',labelKey:'nav.payslips',icon:Wallet,roles:['manager','staff']},
+ {url:'/calendar',labelKey:'nav.calendar',icon:CalendarDays,roles:['admin','manager','staff'],match:['/calendar','/planning','/holidays'],feature:'calendar_planning'},
+ {url:'/notices',labelKey:'nav.notices',icon:Megaphone,roles:['admin','manager','staff'],feature:'notices_board'},
+ {url:'/reports',labelKey:'nav.reports',icon:BarChart3,roles:['admin','manager'],feature:'reports_analytics'},
+ {url:'/payroll',labelKey:'nav.payroll',icon:Wallet,roles:['admin'],feature:'payroll_rent'},
+ {url:'/payroll',labelKey:'nav.payslips',icon:Wallet,roles:['manager','staff'],feature:'payroll_rent'},
 ]
 
 const adminMenu:NavItem[]=[
  {url:'/team',labelKey:'nav.team',icon:Users,roles:['manager']},
  {url:'/users',labelKey:'nav.users',icon:Users,roles:['admin']},
- {url:'/units',labelKey:'nav.units',icon:Building2,roles:['admin']},
- {url:'/recurring',labelKey:'nav.recurring',icon:Repeat2,roles:['admin']},
+ {url:'/units',labelKey:'nav.units',icon:Building2,roles:['admin'],feature:'tasks_projects'},
+ {url:'/recurring',labelKey:'nav.recurring',icon:Repeat2,roles:['admin'],feature:'calendar_planning'},
  {url:'/activity',labelKey:'nav.activity',icon:History,roles:['admin']},
  {url:'/settings',labelKey:'nav.settings',icon:Settings,roles:['admin','manager','staff']},
 ]
@@ -61,9 +62,12 @@ export function Shell({children}:{children:ReactNode}){
  useEffect(()=>{const onKey=(e:KeyboardEvent)=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();setShowSearch(s=>!s)}};window.addEventListener('keydown',onKey);return()=>window.removeEventListener('keydown',onKey)},[])
  const {units,unitId,setUnitId}=useUnit()
  const role=profile?.role||'staff'
- const dailyItems=dailyMenu.filter(m=>m.roles.includes(role))
- const planItems=planMenu.filter(m=>m.roles.includes(role))
- const adminItems=adminMenu.filter(m=>m.roles.includes(role))
+ const isSA=Boolean(profile?.is_super_admin)
+ const orgFeatures=profile?.organization?.features
+ const canSee=(m:NavItem)=>m.roles.includes(role)&&(isSA||!m.feature||hasOrgFeature(orgFeatures,m.feature))
+ const dailyItems=dailyMenu.filter(canSee)
+ const planItems=planMenu.filter(canSee)
+ const adminItems=adminMenu.filter(canSee)
  const unread=notifications.filter(n=>!n.read_at)
  const {data:recentMsgs=[]}=useQuery({queryKey:['chat_unread_probe'],refetchInterval:25_000,enabled:Boolean(profile),queryFn:async()=>{const{data}=await supabase.from('chat_messages').select('id,created_at,sender_id').order('created_at',{ascending:false}).limit(30);return(data||[]) as {id:string;created_at:string;sender_id:string}[]}})
  const unreadChat=recentMsgs.filter(m=>{if(m.sender_id===profile?.id)return false;try{const seen=JSON.parse(localStorage.getItem('taskms_chat_seen_v1')||'{}').__global__||'';return m.created_at>seen}catch{return false}}).length
