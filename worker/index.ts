@@ -2206,6 +2206,35 @@ Messages: ${JSON.stringify(list)}`
       await env.DB.prepare('DELETE FROM taskms_org_locations WHERE id=? AND org_id=?').bind(String(body.location_id || ''), orgId).run()
       return json({ success: true }, 200, req)
     }
+    case 'sa_get_ota': {
+      if (Number(profile.is_super_admin) !== 1) throw new Error('Super Admin access required')
+      const row = await env.DB.prepare("SELECT id, version, build_number, force_update, apk_url, release_notes, updated_at FROM taskms_app_releases WHERE id='android'").first<Record<string, unknown>>()
+      return json({
+        release: row ? { ...row, force_update: Number(row.force_update) === 1 } : {
+          id: 'android', version: '2.1.0', build_number: 3, force_update: false,
+          apk_url: 'https://github.com/globalgemss/globalera-taskms/actions',
+          release_notes: 'Super Admin Console & Auto-Update OTA.',
+        },
+      }, 200, req)
+    }
+    case 'sa_update_ota': {
+      if (Number(profile.is_super_admin) !== 1) throw new Error('Super Admin access required')
+      const version = safeText(body.version, 32)
+      const buildNumber = Math.max(1, Math.trunc(Number(body.build_number) || 1))
+      const forceUpdate = body.force_update ? 1 : 0
+      const apkUrl = safeText(body.apk_url, 1000)
+      const releaseNotes = safeText(body.release_notes, 1000)
+      if (!version || !isSafeUrl(apkUrl)) throw new Error('Valid version and APK URL required')
+      await env.DB.prepare(
+        `INSERT INTO taskms_app_releases (id, version, build_number, force_update, apk_url, release_notes, updated_by, updated_at)
+         VALUES ('android', ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET version=excluded.version, build_number=excluded.build_number,
+           force_update=excluded.force_update, apk_url=excluded.apk_url, release_notes=excluded.release_notes,
+           updated_by=excluded.updated_by, updated_at=excluded.updated_at`
+      ).bind(version, buildNumber, forceUpdate, apkUrl, releaseNotes, myId, ts).run()
+      await addAudit(env, myId, 'OTA_UPDATED', 'app_release', 'android', { version, buildNumber, forceUpdate })
+      return json({ success: true }, 200, req)
+    }
     // ========== ORG SMS SETTINGS & TEST ==========
     case 'org_settings_status': {
       const orgId = profile.org_id || 'org-global-era'
@@ -3398,12 +3427,16 @@ export default {
       }
       if (url.pathname === '/api/health') return json({ ok: true, backend: 'cloudflare-d1-r2', hardened: true }, 200, req)
       if (url.pathname === '/api/app/version') {
+        const rel = await env.DB.prepare(
+          "SELECT version, build_number, force_update, apk_url, release_notes, updated_at FROM taskms_app_releases WHERE id='android'"
+        ).first<{ version: string; build_number: number; force_update: number; apk_url: string; release_notes: string; updated_at: string }>().catch(() => null)
         return json({
-          version: '2.0.0',
-          build_number: 2,
-          force_update: false,
-          apk_url: 'https://github.com/globalgemss/globalera-taskms/actions',
-          release_notes: 'Unified Phone OTP (Aakash SMS) + 6-digit PIN login, 4 Material Themes, GPS Geofence Attendance, Workspaces, Projects, Tasks + 0ms Timer, Chat/DM, Drive, Notes & Payroll.',
+          version: rel?.version || '2.1.0',
+          build_number: rel?.build_number ?? 3,
+          force_update: Number(rel?.force_update || 0) === 1,
+          apk_url: rel?.apk_url || 'https://github.com/globalgemss/globalera-taskms/actions',
+          release_notes: rel?.release_notes || 'Super Admin Console (9 Quotas, 15 Module Toggles, Global Users) & Auto-Update OTA.',
+          updated_at: rel?.updated_at || null,
         }, 200, req)
       }
       if (url.pathname.startsWith('/api/auth/phone/')) {

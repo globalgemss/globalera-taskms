@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../services/api.dart';
 import 'home_screen.dart';
 import 'tasks_screen.dart';
@@ -18,6 +19,71 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> {
   int _idx = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _autoCheckUpdate());
+  }
+
+  Future<void> _autoCheckUpdate() async {
+    try {
+      final info = await TaskMsApi.checkOtaUpdate();
+      final remoteBuild = int.tryParse('${info['build_number'] ?? 0}') ?? 0;
+      if (remoteBuild <= TaskMsApi.appBuildNumber || !mounted) return;
+      final force = info['force_update'] == true;
+      final version = '${info['version'] ?? ''}';
+      final url = '${info['apk_url'] ?? ''}';
+      final notes = '${info['release_notes'] ?? ''}';
+      showDialog(
+        context: context,
+        barrierDismissible: !force,
+        builder: (ctx) => PopScope(
+          canPop: !force,
+          child: AlertDialog(
+            title: Text(force ? 'Required Update: v$version' : 'Update Available: v$version'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Current: v${TaskMsApi.appVersion} → New: v$version',
+                  style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13),
+                ),
+                if (notes.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(notes, style: const TextStyle(fontSize: 13)),
+                ],
+                const SizedBox(height: 10),
+                const Text('Download link:', style: TextStyle(fontSize: 11.5, color: Colors.grey)),
+                SelectableText(url, style: const TextStyle(fontSize: 11.5, color: Colors.blue)),
+              ],
+            ),
+            actions: [
+              if (!force)
+                TextButton(
+                  onPressed: () => Navigator.pop(ctx),
+                  child: const Text('Later'),
+                ),
+              FilledButton.icon(
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: url));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('APK download link copied! Open in browser to install.')),
+                  );
+                  if (!force) Navigator.pop(ctx);
+                },
+                icon: const Icon(Icons.download, size: 18),
+                label: const Text('Copy Download Link'),
+              ),
+            ],
+          ),
+        ),
+      );
+    } catch (_) {
+      // Silent ignore when offline
+    }
+  }
 
   @override
   Widget build(BuildContext context) {

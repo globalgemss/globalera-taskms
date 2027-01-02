@@ -75,6 +75,19 @@ export default function SuperAdmin() {
     queryFn: () => api<{ users: GlobalUser[] }>('sa_list_users'),
     enabled: Boolean(profile?.is_super_admin) && tab === 'users',
   })
+  const { data: otaData } = useQuery({
+    queryKey: ['sa_get_ota'],
+    queryFn: () => api<{ release: { version: string; build_number: number; force_update: boolean; apk_url: string; release_notes: string; updated_at?: string } }>('sa_get_ota'),
+    enabled: Boolean(profile?.is_super_admin) && tab === 'integrations',
+  })
+  const [otaDraft, setOtaDraft] = useState<{ version: string; build_number: string; apk_url: string; release_notes: string; force_update: boolean } | null>(null)
+  const ota = otaDraft || (otaData?.release ? {
+    version: otaData.release.version,
+    build_number: String(otaData.release.build_number),
+    apk_url: otaData.release.apk_url,
+    release_notes: otaData.release.release_notes,
+    force_update: Boolean(otaData.release.force_update),
+  } : { version: '2.1.0', build_number: '3', apk_url: 'https://github.com/globalgemss/globalera-taskms/actions', release_notes: '', force_update: false })
 
   const filteredUsers = useMemo(() => {
     const list = uData?.users || []
@@ -328,14 +341,41 @@ export default function SuperAdmin() {
       )}
 
       {tab === 'integrations' && (
-        <Card className="v32-card">
-          <h3><ShieldCheck size={18} /> Platform Integration Status</h3>
-          <div className="action-grid" style={{ flexWrap: 'wrap' }}>
-            <Badge value={intg?.aakash_sms ? 'Completed' : 'Pending'}><MessageSquare size={12} style={{ marginRight: 5 }} /> Aakash SMS: {intg?.aakash_sms ? 'Connected' : 'Add AAKASH_SMS_TOKEN'}</Badge>
-            <Badge value={intg?.gemini_ai ? 'Completed' : 'Pending'}><Sparkles size={12} style={{ marginRight: 5 }} /> Gemini AI: {intg?.gemini_ai ? 'Connected' : 'Add GEMINI_API_KEY'}</Badge>
-            <Badge value={intg?.turnstile ? 'Completed' : 'Pending'}>Turnstile Bot Guard: {intg?.turnstile ? 'Connected' : 'Optional'}</Badge>
-          </div>
-        </Card>
+        <div className="form-stack">
+          <Card className="v32-card">
+            <h3><ShieldCheck size={18} /> Platform Integration Status</h3>
+            <div className="action-grid" style={{ flexWrap: 'wrap' }}>
+              <Badge value={intg?.aakash_sms ? 'Completed' : 'Pending'}><MessageSquare size={12} style={{ marginRight: 5 }} /> Aakash SMS: {intg?.aakash_sms ? 'Connected' : 'Add AAKASH_SMS_TOKEN'}</Badge>
+              <Badge value={intg?.gemini_ai ? 'Completed' : 'Pending'}><Sparkles size={12} style={{ marginRight: 5 }} /> Gemini AI: {intg?.gemini_ai ? 'Connected' : 'Add GEMINI_API_KEY'}</Badge>
+              <Badge value={intg?.turnstile ? 'Completed' : 'Pending'}>Turnstile Bot Guard: {intg?.turnstile ? 'Connected' : 'Optional'}</Badge>
+            </div>
+          </Card>
+          <Card className="v32-card">
+            <h3><RefreshCw size={18} /> Android App Auto-Update (OTA) Release Control</h3>
+            <p style={{ fontSize: 13, opacity: 0.75, marginTop: -6 }}>Mobile apps automatically check this version on startup. Increase Build Number to push an update prompt to all phones.</p>
+            <div className="form-grid">
+              <Field label="Latest Version"><TextInput value={ota.version} onChange={(e) => setOtaDraft({ ...ota, version: e.target.value })} placeholder="2.1.0" /></Field>
+              <Field label="Build Number (Integer)"><TextInput type="number" min={1} value={ota.build_number} onChange={(e) => setOtaDraft({ ...ota, build_number: e.target.value })} /></Field>
+              <Field label="APK Download URL"><TextInput value={ota.apk_url} onChange={(e) => setOtaDraft({ ...ota, apk_url: e.target.value })} placeholder="https://.../app-release.apk" /></Field>
+              <Field label="Release Notes"><TextInput value={ota.release_notes} onChange={(e) => setOtaDraft({ ...ota, release_notes: e.target.value })} placeholder="What's new in this update?" /></Field>
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 12, flexWrap: 'wrap', gap: 10 }}>
+              <label className="check-member">
+                <input type="checkbox" checked={ota.force_update} onChange={(e) => setOtaDraft({ ...ota, force_update: e.target.checked })} />
+                <span><strong>Force Update</strong><small>Blocks dismissing the update dialog on older apps.</small></span>
+              </label>
+              <Btn loading={busy} onClick={async () => {
+                setBusy(true)
+                try {
+                  await api('sa_update_ota', { version: ota.version, build_number: Number(ota.build_number), apk_url: ota.apk_url, release_notes: ota.release_notes, force_update: ota.force_update })
+                  toast.success(`OTA release v${ota.version} (build ${ota.build_number}) published!`)
+                  setOtaDraft(null)
+                  await qc.invalidateQueries({ queryKey: ['sa_get_ota'] })
+                } catch (ex) { toast.error((ex as Error).message) } finally { setBusy(false) }
+              }}>Publish OTA Release</Btn>
+            </div>
+          </Card>
+        </div>
       )}
 
       {/* EDIT 9 QUOTAS MODAL */}
