@@ -7,6 +7,8 @@ import 'payroll_screen.dart';
 import 'projects_screen.dart';
 import 'super_admin_screen.dart';
 import 'team_users_screen.dart';
+import 'attendance_screen.dart';
+import 'notices_screen.dart';
 import '../widgets/ota_update_dialog.dart';
 
 class ProfileScreen extends StatelessWidget {
@@ -160,6 +162,22 @@ class ProfileScreen extends StatelessWidget {
                     onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const TeamUsersScreen())),
                   ),
                 ],
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.fingerprint),
+                  title: const Text('Attendance & Leave Requests'),
+                  subtitle: const Text('Check-in/out, history & leave approvals', style: TextStyle(fontSize: 11.5)),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const AttendanceScreen())),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: const Icon(Icons.campaign_outlined),
+                  title: const Text('Notices Board'),
+                  subtitle: const Text('View & publish colored notices', style: TextStyle(fontSize: 11.5)),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const NoticesScreen())),
+                ),
                 const Divider(height: 1),
                 ListTile(
                   leading: const Icon(Icons.chat_bubble_outline),
