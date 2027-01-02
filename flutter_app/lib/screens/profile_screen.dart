@@ -6,6 +6,7 @@ import 'notes_screen.dart';
 import 'payroll_screen.dart';
 import 'projects_screen.dart';
 import 'super_admin_screen.dart';
+import '../widgets/ota_update_dialog.dart';
 
 class ProfileScreen extends StatelessWidget {
   final VoidCallback onLogout;
@@ -52,32 +53,7 @@ class ProfileScreen extends StatelessWidget {
   }
 
   Future<void> _checkOta(BuildContext context) async {
-    try {
-      final info = await TaskMsApi.checkOtaUpdate();
-      final remoteBuild = (info['build_number'] as num?)?.toInt() ?? 0;
-      final hasUpdate = remoteBuild > TaskMsApi.appBuildNumber;
-      if (!context.mounted) return;
-      showDialog(
-        context: context,
-        builder: (ctx) => AlertDialog(
-          title: Text(hasUpdate ? 'Update Available (v${info['version']})' : 'App is Up to Date'),
-          content: Text(
-            hasUpdate
-                ? 'A newer APK is ready.\n\n${info['release_notes'] ?? ''}\n\nDownload:\n${info['apk_url'] ?? ''}'
-                : 'You are running Global Era TaskMS v${TaskMsApi.appVersion} (build ${TaskMsApi.appBuildNumber}).',
-          ),
-          actions: [
-            FilledButton(onPressed: () => Navigator.pop(ctx), child: const Text('OK')),
-          ],
-        ),
-      );
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Update check failed: $e')),
-        );
-      }
-    }
+    await OtaUpdateDialog.checkAndShow(context, manual: true);
   }
 
   @override

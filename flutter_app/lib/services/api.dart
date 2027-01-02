@@ -5,8 +5,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 class TaskMsApi {
   static const String baseUrl =
       'https://globalera-taskms.globaleramultiservice.workers.dev';
-  static const String appVersion = '2.1.0';
-  static const int appBuildNumber = 3;
+  static const String appVersion = '2.2.0';
+  static const int appBuildNumber = 4;
 
   static const _tokenKey = 'taskms_jwt_token';
   static const _profileKey = 'taskms_profile_json';
