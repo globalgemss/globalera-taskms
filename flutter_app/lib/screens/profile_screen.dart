@@ -6,6 +6,7 @@ import 'notes_screen.dart';
 import 'payroll_screen.dart';
 import 'projects_screen.dart';
 import 'super_admin_screen.dart';
+import 'team_users_screen.dart';
 import '../widgets/ota_update_dialog.dart';
 
 class ProfileScreen extends StatelessWidget {
@@ -149,6 +150,16 @@ class ProfileScreen extends StatelessWidget {
                   trailing: const Icon(Icons.chevron_right),
                   onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ProjectsScreen())),
                 ),
+                if (TaskMsApi.role == 'admin' || TaskMsApi.role == 'manager') ...[
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.groups_outlined),
+                    title: const Text('Team & Users Management'),
+                    subtitle: const Text('Add staff, duty hours, roles & profiles', style: TextStyle(fontSize: 11.5)),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const TeamUsersScreen())),
+                  ),
+                ],
                 const Divider(height: 1),
                 ListTile(
                   leading: const Icon(Icons.chat_bubble_outline),

@@ -5,8 +5,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 class TaskMsApi {
   static const String baseUrl =
       'https://globalera-taskms.globaleramultiservice.workers.dev';
-  static const String appVersion = '2.2.0';
-  static const int appBuildNumber = 4;
+  static const String appVersion = '2.3.0';
+  static const int appBuildNumber = 5;
 
   static const _tokenKey = 'taskms_jwt_token';
   static const _profileKey = 'taskms_profile_json';
@@ -143,6 +143,18 @@ class TaskMsApi {
   // ---- OTA Update Check ----
   static Future<Map<String, dynamic>> checkOtaUpdate() async {
     final res = await http.get(Uri.parse('$baseUrl/api/app/version'));
+    return _decode(res);
+  }
+
+  // ---- Upload File to Cloudflare R2 ----
+  static Future<Map<String, dynamic>> uploadFile(String filePath, String fileName) async {
+    final req = http.MultipartRequest('POST', Uri.parse('$baseUrl/api/files/upload'));
+    if (token != null && token!.isNotEmpty) {
+      req.headers['Authorization'] = 'Bearer $token';
+    }
+    req.files.add(await http.MultipartFile.fromPath('file', filePath, filename: fileName));
+    final streamed = await req.send();
+    final res = await http.Response.fromStream(streamed);
     return _decode(res);
   }
 
